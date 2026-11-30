@@ -5,7 +5,7 @@ robot:
   sim: false
   lidar:
     model: l1                     # l1 / l2 (ドライバと Point-LIO の設定の選択)
-    port: /dev/ttyUSB0            # LiDAR のシリアルポート (L1, または L2 の serial 接続). /dev/serial/by-id/... が確実
+    port: /dev/lidar              # LiDAR のシリアルポート (L1, または L2 の serial 接続). 下の usb_devices.lidar の名前
     l2_connection: ethernet       # L2 の接続方式 ethernet / serial
     l2_lidar_ip: 192.168.1.62
     l2_local_ip: 192.168.1.2
@@ -23,7 +23,13 @@ robot:
     self_box_max: [0.28, 0.18, 0.20]
     wheelbase: 0.26               # [m]
     rear_axle_x: -0.13            # 後輪軸の x (base_link から) [m]. キャリブレーションの「後輪軸から LiDAR まで」に使う
-  arduino_port: /dev/ttyACM0      # /dev/serial/by-id/... が確実
+  arduino_port: /dev/arduino      # 下の usb_devices.arduino の名前
+  # USB 機器の固定名. setup-raspi.sh が udev の規則にし, 挿す順に関係なく /dev/<名前> がその機器を指す.
+  # 値は `udevadm info -a -n /dev/ttyACM0 | grep -E 'idVendor|idProduct|serial'` の最初の ATTRS を写す.
+  # serial を書くとその個体だけになる (同じ機種を 2 台挿すときに使う. 書かなければ同じ機種ならどの個体でもよい)
+  usb_devices:
+    lidar: {vendor: "303a", product: "1001"}      # L1 の UART 変換 (ESP32 の USB JTAG/serial debug unit)
+    arduino: {vendor: "2341", product: "0042"}    # Arduino Mega 2560 (純正)
   cmd_vel_topic: /cmd_vel         # Nav2 の速度指令 (cmd_vel_converter が受ける)
 
 nodes:

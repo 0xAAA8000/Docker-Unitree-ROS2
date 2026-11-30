@@ -12,6 +12,7 @@
 #   WS=~/ros2_ws        ビルド先 (build / install / log がここにできる)
 #   JOBS=2              同時コンパイル数. メモリ 4GB 以下で Point-LIO がメモリ不足で落ちるなら 1 にする
 #   WITH_RVIZ=0         1 ならラズパイにも rviz2 を入れる (通常は PC 側の rviz2 で見る)
+#   ROBOT_NAME=rc_car   USB 機器の名前 (/dev/lidar など) を robot_config の robots/<名前>.yaml から作る
 #
 # ./ で実行しても source (.) で読み込んでもよい. 本体は ( ) のサブシェルで動かすので,
 # set -e や exit, cd が呼び出し元のシェルに残らない
@@ -28,6 +29,7 @@ REPO=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 WS=${WS:-$HOME/ros2_ws}
 JOBS=${JOBS:-2}
 WITH_RVIZ=${WITH_RVIZ:-0}
+ROBOT_NAME=${ROBOT_NAME:-rc_car}
 
 . /etc/os-release
 if [[ "$VERSION_CODENAME" != "jammy" ]]; then
@@ -76,6 +78,26 @@ sudo apt-get install -y --no-install-recommends "${pkgs[@]}"
 if ! id -nG "$USER" | grep -qw dialout; then
     sudo usermod -aG dialout "$USER"
     echo "dialout グループに追加した. 一度ログアウトしてから入り直すこと"
+fi
+
+# USB 機器 (LiDAR の UART 変換, Arduino) に固定の名前 (/dev/lidar, /dev/arduino など) を付ける.
+# どちらも /dev/ttyACM* になると挿す順で番号が入れ替わるため. 機器の見分け方 (vendor / product) は
+# robots/<ROBOT_NAME>.yaml の robot.usb_devices に書く (このスクリプトは既定で rc_car)
+USB_RULE=/etc/udev/rules.d/90-robot-serial.rules
+usb_rules=$(python3 "$REPO/scripts/robot_usb.py" rules --robot "$ROBOT_NAME")
+if [[ "$usb_rules" == *SYMLINK* ]]; then
+    if [[ "$(cat "$USB_RULE" 2>/dev/null)" != "$usb_rules" ]]; then
+        printf '%s\n' "$usb_rules" | sudo tee "$USB_RULE" >/dev/null
+        echo "作成: $USB_RULE"
+    fi
+    sudo udevadm control --reload-rules
+    # 挿してある機器にもすぐ当てる (抜き挿し不要)
+    sudo udevadm trigger --subsystem-match=tty --action=change
+    sudo udevadm settle --timeout=10 || true
+    echo "USB 機器の名前 ($ROBOT_NAME):"
+    python3 "$REPO/scripts/robot_usb.py" check --robot "$ROBOT_NAME"
+else
+    echo "robots/$ROBOT_NAME.yaml に robot.usb_devices が無いので USB 機器の名前は付けない"
 fi
 
 # ---------- ビルド ----------

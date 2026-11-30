@@ -39,7 +39,7 @@ export RCUTILS_COLORIZED_OUTPUT=0   # journalctl に色のエスケープ文字�
 # ROBOT_START_MODE: 起動時に自動で始めるモード (goal / calibration. 空ならスマホで選ぶのを待つ)
 echo "起動: robot_launcher (ROBOT_NAME=$ROBOT_NAME, ROS_DOMAIN_ID=$ROS_DOMAIN_ID, ユーザー $(id -un))"
 # 空のパラメータ (-p token:=) は ROS 2 が解釈できず起動に失敗するので, 値があるものだけ渡す.
-# Arduino のポートは robot_config の robot.arduino_port を使う (ARDUINO_PORT は udev の監視対象)
+# Arduino と LiDAR のポートは robot_config の robot.arduino_port / robot.lidar.port を使う
 params=()
 [[ -n "${ROBOT_LAUNCH_ARGS:-}" ]] && params+=(-p "launch_args:=$ROBOT_LAUNCH_ARGS")
 [[ -n "${ROBOT_WEB_TOKEN:-}" ]] && params+=(-p "token:=$ROBOT_WEB_TOKEN")

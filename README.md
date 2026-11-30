@@ -14,7 +14,7 @@ Docker イメージ (sim 含む) は[最後の節](#docker-で動かす-任意)�
 * [中身](#中身) / [セットアップ](#セットアップ-ubuntu-2204--raspberry-pi) / [設定 (`robot_config`)](#設定-robot_config)
 * [スマホでモードを選んで起動する](#スマホでモードを選んで起動する-robot_launcher) /
   [スマホから地図をタップして目的地を送る](#スマホから地図をタップして目的地を送る-robot_map--robot_goal-web)
-* [コマンドで起動する](#コマンドで起動する-robot_bringup--robot_goal) (Arduino を挿したら自動で起動する設定を含む)
+* [コマンドで起動する](#コマンドで起動する-robot_bringup--robot_goal) (Arduino と LiDAR がつながったら自動で起動する設定を含む)
 * [LiDAR から Arduino までの仕組みと調整](#lidar-から-arduino-までの仕組みと調整)
 * [走行キャリブレーション](#走行キャリブレーション-robot_operation-calibrate_drive)
 * [Point-LIO だけを動かす](#point-lio-だけを動かす) / [Point-LIO のバージョン](#point-lio-のバージョンについて)
@@ -24,9 +24,9 @@ Docker イメージ (sim 含む) は[最後の節](#docker-で動かす-任意)�
 
 1. **入れる**: ロボット (Raspberry Pi など) で `./scripts/setup-raspi.sh l1` を実行する ([セットアップ](#セットアップ-ubuntu-2204--raspberry-pi))。
 2. **ロボットの設定を書く**: `src/common/robot_config/config/robots/rc_car.yaml` に LiDAR の取付と
-   ポート (`/dev/serial/by-id/...`) を書く。取付角度と地面の高さは `ros2 run lidar_bridge ground_check` で確かめる
+   USB 機器の見分け方 (`robot.usb_devices`。[下記](#usb-機器に固定の名前を付ける)) を書く。取付角度と地面の高さは `ros2 run lidar_bridge ground_check` で確かめる
    ([設定](#設定-robot_config)、[仕組みと調整](#lidar-から-arduino-までの仕組みと調整))。
-3. **自動で起動するようにする**: `./scripts/install-autostart.sh l1` (Arduino を挿すとモード選択の画面が起動する)。
+3. **自動で起動するようにする**: `./scripts/install-autostart.sh l1` (Arduino と LiDAR が両方つながるとモード選択の画面が起動する)。
 4. **走行キャリブレーション**: スマホで `http://<IP>:8080` を開き、「キャリブレーション」を選んで計測し、結果を「使う」。
 5. **走らせる**: 「目的地設定の自走」を選び、地図をタップして目的地を送る。
 
@@ -87,7 +87,7 @@ Docker イメージ (sim 含む) は[最後の節](#docker-で動かす-任意)�
 ## セットアップ (Ubuntu 22.04 / Raspberry Pi)
 
 Raspberry Pi (Ubuntu 22.04 / arm64) や PC に ROS 2 Humble と本リポジトリを入れます。
-`scripts/setup-raspi.sh` が ROS 2 のインストール、依存パッケージ、`dialout` グループへの追加、
+`scripts/setup-raspi.sh` が ROS 2 のインストール、依存パッケージ、`dialout` グループへの追加、USB 機器の固定の名前 (`/dev/lidar` など)、
 外部リポジトリの取得、ビルド、`~/.bashrc` への設定追記までを行います (何度実行してもよい)。
 
 ```bash
@@ -102,14 +102,43 @@ source ~/.bashrc
   Python を書き換えれば再ビルドなしで反映されます。C++ を変えたら同じスクリプトを再実行します。
 * 新しいパッケージを足したとき、C++ を変えたとき、外部リポジトリのコミットやパッチを変えたときも、このスクリプトを再実行します。
 * ふだんはスマホのモード選択 ([下記](#スマホでモードを選んで起動する-robot_launcher)) から起動し、
-  Arduino を挿したら自動で起動するようにできます ([下記](#arduino-を挿したら自動で起動する-install-autostartsh))。
+  Arduino と LiDAR がつながったら自動で起動するようにできます ([下記](#arduino-と-lidar-がつながったら自動で起動する-install-autostartsh))。
 * rviz2 は入れていません。同じネットワークの PC で `ROS_DOMAIN_ID` をそろえて rviz2 を開きます
   (ラズパイにも入れるなら `WITH_RVIZ=1`)。
 * ラズパイには RTC が無いので、起動直後は時計がずれていて、NTP で同期した瞬間に時刻が飛びます。
   Point-LIO は時刻が戻ると `loop back` でデータを捨てるので、`timedatectl` で
   `System clock synchronized: yes` になってから起動してください。
-* L1 (`/dev/ttyUSB*`) と Arduino (`/dev/ttyACM*`) は挿す順で番号が変わることがあるので、
-  `robots/<名前>.yaml` の `robot.lidar.port` / `robot.arduino_port` を `/dev/serial/by-id/...` にするのが確実です。
+* LiDAR と Arduino には固定の名前 (`/dev/lidar`、`/dev/arduino`) を付けます ([下記](#usb-機器に固定の名前を付ける))。
+
+### USB 機器に固定の名前を付ける
+
+LiDAR の UART 変換 (ESP32) も Arduino も `/dev/ttyACM*` になり、挿す順で番号が入れ替わります。
+`setup-raspi.sh` が `robots/<名前>.yaml` の `robot.usb_devices` から udev の規則
+(`/etc/udev/rules.d/90-robot-serial.rules`) を作り、挿す順や挿す USB の口に関係なく
+`/dev/<名前>` がその機器を指すようにします。vendor と product で見分けるので、同じ機種ならどの PC・どの個体でも同じ名前になります。
+
+```yaml
+robot:
+  lidar:
+    port: /dev/lidar
+  arduino_port: /dev/arduino
+  usb_devices:
+    lidar: {vendor: "303a", product: "1001"}      # ESP32 (USB JTAG/serial debug unit)
+    arduino: {vendor: "2341", product: "0042"}    # Arduino Mega 2560 (純正)
+```
+
+* 値は機器を挿して `udevadm info -a -n /dev/ttyACM0 | grep -E 'idVendor|idProduct|serial'` の最初の行から写します。
+  同じ機種を 2 台使うときは `serial: "..."` も書きます (その個体だけになります)。
+* yaml を書き換えたら `setup-raspi.sh` を再実行するか、規則だけを作り直します。
+
+```bash
+python3 scripts/robot_usb.py rules | sudo tee /etc/udev/rules.d/90-robot-serial.rules
+sudo udevadm control --reload-rules && sudo udevadm trigger --subsystem-match=tty
+python3 scripts/robot_usb.py check      # /dev/lidar -> /dev/ttyACM1 のように表示される
+```
+
+* ROBOT_NAME で別のロボットの設定を使います (例 `ROBOT_NAME=my_car ./scripts/setup-raspi.sh l1`)。
+* ModemManager がつないだ機器をモデムかどうか調べて勝手に文字を送らないように、規則で除外しています。
 
 ## 設定 (`robot_config`)
 
@@ -293,10 +322,12 @@ ros2 run robot_goal goal                # 対話モード (h でヘルプ, c で
 
 到着・失敗まで残り距離を表示し、Ctrl-C でゴールを取り消して終了します。
 
-### Arduino を挿したら自動で起動する (`install-autostart.sh`)
+### Arduino と LiDAR がつながったら自動で起動する (`install-autostart.sh`)
 
-Arduino (`/dev/ttyACM0`) が現れたらモード選択の画面 (`robot_launcher` の `launcher`) を起動し、抜いたら止めます。
-udev が systemd のサービス `robot-bringup.service` を起動する仕組みです。
+Arduino と LiDAR が両方つながったらモード選択の画面 (`robot_launcher` の `launcher`) を起動し、どちらかを抜いたら止めます。
+待つデバイスは `robots/<名前>.yaml` の `robot.arduino_port` と `robot.lidar.port` です (L2 を ethernet でつなぐなら Arduino だけ)。
+どちらかが現れるたびに udev が `robot-bringup-check.service` を起動し、全部そろっていれば `robot-bringup.service` を起動します
+(電源を入れたときにも確かめます)。ポートや `ROBOT_NAME` を変えたら、このスクリプトを再実行します。
 
 ```bash
 ./scripts/install-autostart.sh l1          # sudo は付けない (ロボットを動かすユーザーで実行). L2 なら l2
@@ -305,8 +336,8 @@ udev が systemd のサービス `robot-bringup.service` を起動する仕組�
 
 * 設定は `/etc/default/robot-bringup` に書きます (ワークスペースの場所、`ROS_DOMAIN_ID`、使うロボット `ROBOT_NAME`、
   launch 引数 `ROBOT_LAUNCH_ARGS="calibration_file:=... web_token:=..."` など)。ポートなどロボットの設定は
-  `robot_config` の `robots/<名前>.yaml` に書きます (`ARDUINO_PORT` は udev が監視するデバイスだけに使う)。
-  変更したら `sudo systemctl restart robot-bringup` するか、Arduino を挿し直します。
+  `robot_config` の `robots/<名前>.yaml` に書きます。
+  変更したら `sudo systemctl restart robot-bringup` するか、Arduino か LiDAR を挿し直します。
 * ログは `journalctl -u robot-bringup -f`、状態は `systemctl status robot-bringup` で見ます。
 * systemd から起動したプロセスは `~/.bashrc` を読みません。そのため
   `scripts/autostart/robot-bringup.sh` が ROS とワークスペースの `setup.bash` を読み込んでから起動します。
@@ -377,8 +408,7 @@ ros2 launch robot_operation operation.launch.py calibration_file:=$HOME/drive_ca
   `min_forward_throttle` / `min_backward_throttle` に「止まった状態から確実に動き出すスロットル」を設定します。
   動く間はこの値を下回りません (キャリブレーションの結果では上書きされません。0 で無効)。
 * `/cmd_vel` が 0.5 秒途絶えるとスロットル 0 を送ります。
-* LiDAR (L1 は `/dev/ttyUSB0`) と Arduino の USB シリアルが同じ名前にならないよう、
-  `robots/<名前>.yaml` の `robot.lidar.port` / `robot.arduino_port` を `/dev/serial/by-id/...` にするのが確実です。
+* LiDAR と Arduino のポートは固定の名前 (`/dev/lidar`、`/dev/arduino`) を使います ([USB 機器に固定の名前を付ける](#usb-機器に固定の名前を付ける))。
 
 ### 決めた秒数だけ前進して点群を記録する (`drive_forward`)
 
