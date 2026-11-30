@@ -2,18 +2,22 @@
 
   ros2 launch robot_navigation navigation.launch.py               # 実機 (ロボットは $ROBOT_NAME か rc_car)
   ros2 launch robot_navigation navigation.launch.py robot:=sim    # Gazebo
+  ros2 launch robot_navigation navigation.launch.py calibration_file:=$HOME/drive_calib/<日時>/summary.yaml
 
   * Nav2 のパラメータは起動のたびに一時ファイル (/tmp/nav2_params_<robot>_*.yaml) に書き出して渡す.
     中身は `ros2 run robot_config show nav2 --robot <robot>` でも見られる
   * use_sim_time, /cmd_vel の行き先 (cmd_vel_topic), aft_mapped -> base_link の静的 TF を出すか
     (navigation.publish_base_tf) もロボットの設定から決まる
+  * calibration_file (calibrate_drive の summary.yaml) を渡すと, その舵角の上限とホイールベースから
+    経路計画の最小旋回半径を決める (cmd_vel_converter が舵角を止めるところと同じ). 空ならロボットの設定の舵角の上限
 """
 import os
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import GroupAction, IncludeLaunchDescription, OpaqueFunction
+from launch.actions import DeclareLaunchArgument, GroupAction, IncludeLaunchDescription, OpaqueFunction
 from launch.launch_description_sources import PythonLaunchDescriptionSource
+from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node, SetRemap
 
 from robot_config.launch_helpers import config_of, robot_argument
@@ -27,7 +31,16 @@ def _setup(context):
 
     bt_xml = os.path.join(get_package_share_directory('robot_navigation'),
                           'behavior_trees', 'navigate_keep_path.xml')
-    params_file = cfg.write_nav2_params(bt_xml)
+    calibration_file = LaunchConfiguration('calibration_file').perform(context)
+    if calibration_file and not os.path.isfile(os.path.expanduser(calibration_file)):
+        print(f'[navigation] キャリブレーションの結果 {calibration_file} が無いので, ロボットの設定の舵角の上限を使う')
+        calibration_file = ''
+    turning = cfg.turning(calibration_file or None)
+    if turning:
+        print(f"[navigation] 最小旋回半径 {turning['planner_radius']:.3f} m "
+              f"(舵角の上限 {turning['max_steer_deg']:.1f} deg, ホイールベース {turning['wheelbase']:.3f} m, "
+              f"x {turning['margin']:g}. {turning['source']})")
+    params_file = cfg.write_nav2_params(bt_xml, calibration_file or None)
 
     actions = []
     if nav.get('publish_base_tf'):
@@ -65,5 +78,7 @@ def _setup(context):
 def generate_launch_description():
     return LaunchDescription([
         robot_argument(),
+        DeclareLaunchArgument('calibration_file', default_value='',
+                              description='calibrate_drive の summary.yaml (舵角の上限から最小旋回半径を決める. 空ならロボットの設定)'),
         OpaqueFunction(function=_setup),
     ])

@@ -156,6 +156,7 @@ python3 scripts/robot_usb.py check      # /dev/lidar -> /dev/ttyACM1 のよう�
 * 使うロボットは launch 引数 `robot:=<名前>`、なければ環境変数 `ROBOT_NAME`、なければ `rc_car` です。
   新しいロボットは `robots/` にファイルを足します。
 * キャリブレーションの結果 (`~/drive_calib/.../summary.yaml`) は含めません。モード選択の画面で選ぶか `calibration_file:=` で渡します。
+  渡すと `cmd_vel_converter` の変換と、Nav2 の最小旋回半径 ([下記](#lidar-から-arduino-までの仕組みと調整)) に使われます。
 * launch 引数の `lidar:=` / `lidar_port:=` / `arduino_port:=` / `web_port:=` で、その起動のときだけ設定を上書きできます。
 * LiDAR の機種ごとの Point-LIO の設定 (`point_lio_ros2/config/unilidar_<l1|l2>.yaml`) は外部パッケージの設定なので
   そのまま土台にし、`common.yaml` の `nodes.point_lio` を上に重ねます。Gazebo のモデル (URDF など) と L2 の地図作り用の
@@ -408,6 +409,12 @@ ros2 launch robot_operation operation.launch.py calibration_file:=$HOME/drive_ca
   `min_forward_throttle` / `min_backward_throttle` に「止まった状態から確実に動き出すスロットル」を設定します。
   動く間はこの値を下回りません (キャリブレーションの結果では上書きされません。0 で無効)。
 * `/cmd_vel` が 0.5 秒途絶えるとスロットル 0 を送ります。
+* Nav2 の経路計画の最小旋回半径 (`minimum_turning_radius`) は、`ホイールベース / tan(舵角の上限) × 1.1` で決めます。
+  舵角の上限は `calibration_file` の左右の最大舵角の小さい方 (`cmd_vel_converter` が舵角を止めるのと同じ値) で、
+  渡していなければ `nodes.cmd_vel_converter.max_steer_deg` です。RPP がカーブで減速し始める半径
+  (`regulated_linear_scaling_min_radius`) はその 1.2 倍です。曲がりきれない経路を作るときは
+  `common.yaml` の `nodes.navigation.turning_radius_margin` (1.1) を大きくします。起動時のログ
+  `[navigation] 最小旋回半径 ...` か `ros2 run robot_config show --calibration <summary.yaml>` で値を確かめられます。
 * LiDAR と Arduino のポートは固定の名前 (`/dev/lidar`、`/dev/arduino`) を使います ([USB 機器に固定の名前を付ける](#usb-機器に固定の名前を付ける))。
 
 ### 決めた秒数だけ前進して点群を記録する (`drive_forward`)

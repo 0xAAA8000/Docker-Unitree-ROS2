@@ -138,6 +138,11 @@ nodes:
   navigation:
     publish_base_tf: false        # aft_mapped -> base_link の静的 TF を出すか (実機は lidar_bridge の launch が出す)
     autostart: true
+    # Nav2 の経路計画の最小旋回半径 = ホイールベース / tan(舵角の上限) x この値.
+    # 舵角の上限はキャリブレーションの結果 (目的地設定の自走で使うもの), 無ければ nodes.cmd_vel_converter.max_steer_deg.
+    # 1.0 だと舵をいっぱいに切り続ける経路になり, 舵を切り終えるまでの遅れや滑りで曲がりきれない.
+    # 同じ値から RPP の regulated_linear_scaling_min_radius (これより急なカーブで減速) も 1.2 倍で決める
+    turning_radius_margin: 1.1
 
   # モード選択の画面 (robot_launcher launcher)
   launcher:

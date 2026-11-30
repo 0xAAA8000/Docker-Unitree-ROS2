@@ -77,10 +77,9 @@ nodes:
           xy_goal_tolerance: 0.20  # 距離
         FollowPath:
           desired_linear_vel: 0.3                   # ドアを通るのでゆっくり
-          lookahead_dist: 0.6                       # 小さい車体なので近くを見る (最小旋回半径 約 0.75 m)
+          lookahead_dist: 0.6                       # 小さい車体なので近くを見る (最小旋回半径 約 0.8 m)
           min_lookahead_dist: 0.4
           max_lookahead_dist: 1.0
-          regulated_linear_scaling_min_radius: 0.9  # 既定 0.9。これより急なカーブでは減速する
     local_costmap:
       local_costmap:
         ros__parameters:
@@ -102,7 +101,3 @@ nodes:
           inflation_layer:
             cost_scaling_factor: 4.0
             inflation_radius: 0.45    # 外接円 (約 0.33 m) より大きく, ドアの中央 (縁から 0.4 m) を塞がない
-    planner_server:
-      ros__parameters:
-        GridBased:
-          minimum_turning_radius: 0.75        # wheelbase 0.26 / tan(最大舵角 20 deg) ~= 0.71
