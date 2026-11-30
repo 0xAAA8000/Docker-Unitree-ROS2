@@ -1,11 +1,13 @@
 """コマンドラインから Nav2 (NavigateToPose) に目的地を送る.
 
-  ros2 run robot_goal goal 3.0 1.5          # map 座標 (3.0, 1.5) へ. 向きは今の向きのまま
+  ros2 run robot_goal goal 3.0 1.5          # map 座標 (3.0, 1.5) へ. 向きは経路が作れるものを選ぶ
   ros2 run robot_goal goal 3.0 1.5 90       # 到着時の向き [deg] (map の x 軸から反時計回り)
   ros2 run robot_goal goal --rel 2.0 0      # 今の位置・向きから見て前に 2 m
+  ros2 run robot_goal goal --rel 2.0 0 0    # 同じ. 到着時の向きは今の向きのまま
   ros2 run robot_goal goal                  # 対話モード (下の help を参照)
 
 1 回だけ送るモードでは, 到着・失敗まで進み具合を表示する. Ctrl-C でゴールを取り消して終了する.
+向き (YAW) を省くと, いくつかの向きで経路計画だけを試し, 作れたもののうち短いものを使う (heading.py).
 """
 import argparse
 import math
@@ -25,9 +27,11 @@ from rclpy.time import Time
 from rclpy.utilities import remove_ros_args
 import tf2_ros
 
+from robot_goal.heading import HeadingChooser
+
 HELP = """コマンド
-  X Y [YAW]      map 座標 (X, Y) [m] へ. YAW [deg] を省くと今の向き
-  r DX DY [DYAW] 今の位置・向きから見て前 DX, 左 DY [m] へ
+  X Y [YAW]      map 座標 (X, Y) [m] へ. YAW [deg] を省くと経路が作れる向きを選ぶ
+  r DX DY [DYAW] 今の位置・向きから見て前 DX, 左 DY [m] へ. DYAW は今の向きからの回転 (省くと上と同じ)
   c              走行中のゴールを取り消す
   p              今の位置と向きを表示
   h              このヘルプ
@@ -55,6 +59,7 @@ class GoalClient(Node):
         self.frame = frame
         self.base_frame = base_frame
         self.client = ActionClient(self, NavigateToPose, 'navigate_to_pose')
+        self.chooser = HeadingChooser(self, frame)
         self.tf_buffer = tf2_ros.Buffer()
         self.tf_listener = tf2_ros.TransformListener(self.tf_buffer, self)
         self.goal_handle = None
@@ -75,9 +80,22 @@ class GoalClient(Node):
         return p.x, p.y, quat_to_yaw(t.transform.rotation)
 
     def send(self, x, y, yaw):
+        """yaw [rad] が None なら経路が作れる向きを探してから送る."""
         if not self.client.wait_for_server(timeout_sec=5.0):
             self.get_logger().error('navigate_to_pose が見つからない. Nav2 は起動している?')
             return False
+        if yaw is None:
+            pose = self.pose()
+            if not self.chooser.client.wait_for_server(timeout_sec=2.0):
+                print('compute_path_to_pose が見つからないので, ゴールを見た向きにする')
+                yaw = math.atan2(y - pose[1], x - pose[0]) if pose else 0.0
+            else:
+                print('経路が作れる向きを探す')
+                yaw, length = self.chooser.choose(x, y, pose, log=lambda m: print('  ' + m))
+                if yaw is None:
+                    print('どの向きでも経路が作れない (目的地が障害物に近すぎるか, 曲がりきれない)')
+                    return False
+                print(f'向き {math.degrees(yaw):.0f}deg を選んだ (経路 {length:.1f} m)')
         goal = NavigateToPose.Goal()
         goal.pose = PoseStamped()
         goal.pose.header.frame_id = self.frame
@@ -124,23 +142,21 @@ class GoalClient(Node):
 
 
 def parse_goal(node, nums, relative):
-    """[X, Y, (YAW_deg)] -> map 座標の (x, y, yaw[rad]). 失敗なら None."""
+    """[X, Y, (YAW_deg)] -> map 座標の (x, y, yaw[rad]). 向きを省いたら yaw は None. 失敗なら None."""
     if len(nums) not in (2, 3):
         print('数値は X Y [YAW] の 2 個か 3 個')
         return None
     yaw_deg = nums[2] if len(nums) == 3 else None
-    if not relative and yaw_deg is not None:
-        return nums[0], nums[1], math.radians(yaw_deg)
+    if not relative:
+        return nums[0], nums[1], None if yaw_deg is None else math.radians(yaw_deg)
     cur = node.pose()
     if cur is None:
         return None
     cx, cy, cyaw = cur
-    if not relative:
-        return nums[0], nums[1], cyaw
     dx, dy = nums[0], nums[1]
     x = cx + dx * math.cos(cyaw) - dy * math.sin(cyaw)
     y = cy + dx * math.sin(cyaw) + dy * math.cos(cyaw)
-    return x, y, cyaw + math.radians(yaw_deg or 0.0)
+    return x, y, None if yaw_deg is None else cyaw + math.radians(yaw_deg)
 
 
 def interactive(node):
