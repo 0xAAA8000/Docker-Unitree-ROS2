@@ -1,12 +1,14 @@
-"""Unitree L1/L2 ドライバのトピックを, sim と同じ名前・形で Point-LIO と Nav2 に配信する.
+"""Unitree L1/L2 ドライバのトピックを, sim と同じ名前・形で Point-LIO と障害物の検知に配信する.
 
-  /unilidar/cloud --(自車体・近すぎる点を除去)--> /lidar            (Point-LIO, Nav2 のクリア用)
-                  --(地面からの高さで抽出)------> /lidar_obstacles  (Nav2 の障害物)
-  /unilidar/imu   --(frame_id だけ付け替え)-----> /imu              (Point-LIO)
+  /unilidar/cloud --(自車体の点を除去)----------> /lidar       (Point-LIO. 近すぎる点は Point-LIO の blind で捨てる)
+                  --(frame_id の付け替えだけ)---> /lidar_full  (obstacle_detector. 購読者がいるときだけ)
+  /unilidar/imu   --(frame_id だけ付け替え)-----> /imu         (Point-LIO)
+
+Nav2 の障害物 (/lidar_obstacles) とクリア用の点群 (/lidar_clear) は obstacle_detector が /lidar_full から作る.
 
 sim (sim_gazebo/filter_invalid_points.py) との違い
   * 実機の点群には time フィールドがあり, 無効点も来ないので time の付加はしない
-  * LiDAR を前に傾けて付けているので, 高さと自車体の判定は LiDAR 座標ではなく
+  * LiDAR を前に傾けて付けているので, 自車体の判定は LiDAR 座標ではなく
     base_link 座標 (取付位置・姿勢で変換) で行う. 配信する点の座標は LiDAR 座標のまま
   * frame_id を lidar_link / imu_link に付け替える. ドライバが出す
     unilidar_imu_initial -> unilidar_imu の TF (IMU の姿勢) とぶつからないようにするため
@@ -145,7 +147,7 @@ class LidarBridge(Node):
         cloud_in = p('cloud_in', '/unilidar/cloud').value
         imu_in = p('imu_in', '/unilidar/imu').value
         cloud_out = p('cloud_out', '/lidar').value
-        obstacles_out = p('obstacles_out', '/lidar_obstacles').value
+        full_out = p('full_out', '/lidar_full').value
         imu_out = p('imu_out', '/imu').value
         self.lidar_frame = p('lidar_frame', 'lidar_link').value
         self.imu_frame = p('imu_frame', 'imu_link').value
@@ -156,13 +158,9 @@ class LidarBridge(Node):
         self.rot = rotation_rpy(*rpy)
         self.trans = np.array(t)
 
-        # 以下はすべて base_link 座標
-        self.ground_z = p('ground_z', -0.1).value                    # 地面の z [m]
-        self.obstacle_min = p('obstacle_min_height', 0.15).value    # 地面からの高さ [m]
-        self.obstacle_max = p('obstacle_max_height', 0.5).value
+        # 自車体の点を除く箱 (base_link 座標). 近すぎる点は Point-LIO が preprocess.blind で捨てる
         self.self_min = np.array(p('self_box_min', [-0.4, -0.25, -0.2]).value, dtype=float)
         self.self_max = np.array(p('self_box_max', [0.4, 0.25, 0.4]).value, dtype=float)
-        self.range_min = p('range_min', 0.3).value                  # LiDAR からの距離 [m]
 
         # IMU 加速度の 1 次ローパスのカットオフ [Hz] (0 以下で無効).
         # LiDAR の回転で車体が振動し, そのノイズを Point-LIO が積分して静止中も動いてしまうため
@@ -184,7 +182,7 @@ class LidarBridge(Node):
         self.imu_gap_t = None       # IMU の補完を始めたセンサ時刻
 
         self.pub = self.create_publisher(PointCloud2, cloud_out, 10)
-        self.pub_obs = self.create_publisher(PointCloud2, obstacles_out, 10)
+        self.pub_full = self.create_publisher(PointCloud2, full_out, 10)
         self.pub_imu = self.create_publisher(Imu, imu_out, 50)
         self.create_subscription(PointCloud2, cloud_in, self.on_cloud, 10)
         self.create_subscription(Imu, imu_in, self.on_imu, 50)
@@ -192,7 +190,7 @@ class LidarBridge(Node):
             self.create_timer(0.02, self.on_gap_timer)
 
         self.get_logger().info(
-            f'{cloud_in} -> {cloud_out}, {obstacles_out} / {imu_in} -> {imu_out}  '
+            f'{cloud_in} -> {cloud_out}, {full_out} / {imu_in} -> {imu_out}  '
             f'mount xyz={t} rpy[deg]={[round(math.degrees(a), 1) for a in rpy]}  '
             f'imu_acc_lpf_hz={self.acc_lpf_hz}  gap_fill_timeout={self.gap_timeout}')
 
@@ -321,14 +319,16 @@ class LidarBridge(Node):
             self.cloud_period += 0.1 * (t - self.cloud_rx[0] - self.cloud_period)
         self.cloud_rx = (t, time.monotonic())
         pts = cloud_to_array(msg)
+        if self.pub_full.get_subscription_count() > 0:   # 障害物の検知用 (frame_id の付け替えだけ)
+            self.pub_full.publish(make_cloud(msg, pts, self.lidar_frame))
         xyz = np.column_stack([pts['x'], pts['y'], pts['z']]).astype(np.float64)
         valid = np.isfinite(xyz).all(axis=1)
-        valid &= np.einsum('ij,ij->i', xyz, xyz) >= self.range_min ** 2
+        xyz[~valid] = 0.0
 
         base = xyz @ self.rot.T + self.trans        # LiDAR 座標 -> base_link 座標
         in_self = np.all((base > self.self_min) & (base < self.self_max), axis=1)
         keep = valid & ~in_self
-        if self.cloud_out_t is None or t > self.cloud_out_t:   # 補完済みの時刻なら Point-LIO 用は捨てる
+        if self.cloud_out_t is None or t > self.cloud_out_t:   # 補完済みの時刻なら捨てる
             if self.gap is not None:
                 self.get_logger().warn(f'cloud: 再開. {t - self.gap["t_ref"]:.2f} s 分を補完した')
                 self.gap = None
@@ -336,10 +336,6 @@ class LidarBridge(Node):
             self.cloud_last = (t, pts[keep], out)
             self.cloud_out_t = t
             self.pub.publish(out)
-
-        h = base[:, 2] - self.ground_z              # 地面からの高さ
-        obs = keep & (h > self.obstacle_min) & (h < self.obstacle_max)
-        self.pub_obs.publish(make_cloud(msg, pts[obs], self.lidar_frame))
 
 
 def main():
