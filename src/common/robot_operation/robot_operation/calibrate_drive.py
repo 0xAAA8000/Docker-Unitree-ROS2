@@ -28,6 +28,7 @@ from rclpy.executors import SingleThreadedExecutor
 from rclpy.node import Node
 from rclpy.utilities import remove_ros_args
 
+from robot_operation import serial_ports
 from robot_operation.arduino import Arduino, SERVO_MAX, SERVO_MIN, THROTTLE_LIMIT
 from robot_operation.calibration_analysis import (
     analyze_run, RAW_FIELDS, SEGMENT_FIELDS, yaw_of_body_x)
@@ -170,7 +171,8 @@ def parse_args(argv):
     g.add_argument('--lidar-x', type=float, default=0.0,
                    help='後輪軸から LiDAR までの前方向の水平距離 [m]')
     g = p.add_argument_group('接続')
-    g.add_argument('--port', default='/dev/ttyACM0')
+    g.add_argument('--port', default=serial_ports.ARDUINO,
+                   help='Arduino のポート. /dev/... か機器の名前 (既定: %(default)s)')
     g.add_argument('--baud', type=int, default=115200)
     g.add_argument('--odom-topic', default='/aft_mapped_to_init')
     g.add_argument('--out-dir', default=os.path.expanduser('~/drive_calib'))

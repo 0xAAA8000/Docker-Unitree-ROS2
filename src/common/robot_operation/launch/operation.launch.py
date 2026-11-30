@@ -22,8 +22,8 @@ def generate_launch_description():
         DeclareLaunchArgument(
             'calibration_file', default_value='',
             description='calibrate_drive が出力した summary.yaml (空なら params_file の値)'),
-        DeclareLaunchArgument('port', default_value='/dev/ttyACM0',
-                              description='Arduino のシリアルポート'),
+        DeclareLaunchArgument('port', default_value='Arduino',
+                              description='Arduino のポート. /dev/... か機器の名前 (serial_ports.py)'),
         DeclareLaunchArgument('dry_run', default_value='false',
                               description='true なら Arduino に送らずログに出すだけ'),
         Node(

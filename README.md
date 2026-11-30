@@ -131,8 +131,7 @@ ros2 launch robot_operation operation.launch.py calibration_file:=$HOME/drive_ca
   `throttle = deadband + v / gain` でスロットルに変換します。値は `calibration_file`
   (calibrate_drive の `summary.yaml`) か `src/common/robot_operation/config/operation.yaml` から読みます。
 * `/cmd_vel` が 0.5 秒途絶えるとスロットル 0 を送ります。
-* LiDAR (L1 は `/dev/ttyUSB0`) と Arduino の USB シリアルが同じ名前にならないよう、
-  `port:=/dev/serial/by-id/...` で指定するのが確実です。
+* LiDAR と Arduino のポートは、下の「USB シリアル機器を名前で指定する」のとおり機器の名前で探します。
 
 ### 決めた秒数だけ前進して点群を記録する (`drive_forward`)
 
@@ -179,8 +178,8 @@ LiDAR ドライバ、lidar_bridge + Point-LIO、Nav2、Arduino 変換、2D 地�
 
 ```bash
 ros2 launch robot_bringup robot.launch.py                       # 機種は $ROS2_TARGET (無ければ l2)
-ros2 launch robot_bringup robot.launch.py lidar:=l1 lidar_port:=/dev/serial/by-id/... \
-    arduino_port:=/dev/serial/by-id/... calibration_file:=$HOME/drive_calib/<日時>/summary.yaml
+ros2 launch robot_bringup robot.launch.py lidar:=l1 lidar_port:=Espressif \
+    arduino_port:=Arduino calibration_file:=$HOME/drive_calib/<日時>/summary.yaml
 ros2 launch robot_bringup robot.launch.py dry_run:=true         # Arduino に送らずログだけ
 ros2 launch robot_bringup robot.launch.py nav:=false operation:=false   # 地図作り・確認だけ
 ```
@@ -202,7 +201,10 @@ ros2 run robot_goal goal                # 対話モード (h でヘルプ, c で
 
 ### Arduino を挿したら自動で起動する (`install-autostart.sh`)
 
-Arduino (`/dev/ttyACM0`) が現れたら上の `robot.launch.py` を起動し、抜いたら止めます。
+Arduino が現れたら上の `robot.launch.py` を起動し、抜いたら止めます。Arduino は番号 (`ttyACM0`) ではなく
+USB の機器の名前 (既定 `Arduino`、`PORT="..."` で変更) で見分けるので、設定するときは Arduino を挿しておきます。
+以前に設定していた場合は `/etc/default/robot-bringup` の `ARDUINO_PORT=/dev/ttyACM0` を `ARDUINO_PORT=Arduino` に直してから、
+もう一度 `install-autostart.sh` を実行してください。
 udev が systemd のサービス `robot-bringup.service` を起動する仕組みです。
 
 ```bash
@@ -340,8 +342,26 @@ source ~/.bashrc
 * ラズパイには RTC が無いので、起動直後は時計がずれていて、NTP で同期した瞬間に時刻が飛びます。
   Point-LIO は時刻が戻ると `loop back` でデータを捨てるので、`timedatectl` で
   `System clock synchronized: yes` になってから起動してください。
-* L1 (`/dev/ttyUSB*`) と Arduino (`/dev/ttyACM*`) は挿す順で番号が変わることがあるので、
-  `/dev/serial/by-id/...` で指定するのが確実です。
+* L1 と Arduino のポートは機器の名前で探します (下の「USB シリアル機器を名前で指定する」)。
+
+## USB シリアル機器を名前で指定する (`robot_operation/serial_ports.py`)
+
+L1 の UART 変換を ESP32 で作り直したため、LiDAR と Arduino がどちらも `/dev/ttyACM*` になり、
+挿す順で番号が入れ替わります。そこでポートは番号ではなく、`/dev/serial/by-id/` にある機器の名前で探します。
+
+```bash
+ros2 run robot_operation serial_ports              # つながっている機器の名前と /dev/tty* の対応
+ros2 run robot_operation serial_ports Espressif    # その名前で何が選ばれるか
+```
+
+* ポートの指定 (`lidar_port:=` / `arduino_port:=` / `port:=` / `--port`) は次のどちらか。
+  * `/` で始まる値: そのまま使う (`/dev/ttyACM0` など。従来どおり)
+  * それ以外: by-id の名前に、空白で区切った語がすべて含まれる機器 (大文字・小文字は区別しない)。
+    1 つに決まらなければ、つながっている機器の一覧を出して止まる
+* 既定は LiDAR (L1) が `Espressif`、Arduino が `Arduino`。同じ種類のボードを 2 枚つなぐときは
+  `arduino_port:="Arduino 9573"` のようにシリアル番号の一部を足して区別する。
+* `ros2 launch unitree_lidar_ros2 launch.py port:=...` (L1 のドライバ単体) も同じ指定ができる。
+* Docker では `scripts/launch-docker.sh` が `/dev/serial` をコンテナに渡す。
 
 ## Point-LIO のバージョンについて
 

@@ -47,7 +47,7 @@ def generate_launch_description():
         DeclareLaunchArgument('token', default_value='', description='?key=<token> を必須にする'),
         DeclareLaunchArgument('launcher_port', default_value='0',
                               description='モード選択の画面のポート (0 なら戻るボタンを出さない)'),
-        DeclareLaunchArgument('arduino_port', default_value='/dev/ttyACM0'),
+        DeclareLaunchArgument('arduino_port', default_value='Arduino'),
         DeclareLaunchArgument('calib_dir', default_value=os.path.expanduser('~/drive_calib'),
                               description='計測結果を置くディレクトリ'),
         robot,

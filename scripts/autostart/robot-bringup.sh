@@ -12,7 +12,7 @@ if [[ -f "$CONF" ]]; then
     . "$CONF"
 fi
 ROS_WS=${ROS_WS:-$HOME/ros2_ws}
-ARDUINO_PORT=${ARDUINO_PORT:-/dev/ttyACM0}
+ARDUINO_PORT=${ARDUINO_PORT:-Arduino}   # /dev/... か機器の名前 (serial_ports.py)
 
 if [[ ! -f /opt/ros/humble/setup.bash ]]; then
     echo "/opt/ros/humble/setup.bash が無い (ROS 2 Humble が入っていない)" >&2

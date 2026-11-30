@@ -7,6 +7,8 @@
 import threading
 import time
 
+from robot_operation.serial_ports import resolve_port
+
 SERVO_MIN = 40      # operator.ino の ANGLE_MIN / ANGLE_MAX
 SERVO_MAX = 130
 THROTTLE_LIMIT = 100
@@ -16,7 +18,10 @@ class Arduino:
 
     def __init__(self, port, baud, center, log=print, ready_timeout=5.0):
         import serial  # python3-serial
-        self.ser = serial.Serial(port, baud, timeout=0.05)
+        # port は /dev/... か機器の名前 ("Arduino" など. serial_ports.py を参照)
+        path = resolve_port(port)
+        log(f'Arduino: {path} を開く')
+        self.ser = serial.Serial(path, baud, timeout=0.05)
         self.center = center
         self.last = None
         self.log = log

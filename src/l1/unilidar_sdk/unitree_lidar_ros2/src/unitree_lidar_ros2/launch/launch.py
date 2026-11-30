@@ -2,9 +2,24 @@ import os
 import subprocess
 
 from launch import LaunchDescription
+from launch.actions import DeclareLaunchArgument, OpaqueFunction
+from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
-def generate_launch_description():
+# Local addition (not upstream): the port can be a /dev path or a device name matched against
+# /dev/serial/by-id (e.g. port:=Espressif), resolved by robot_operation/serial_ports.py.
+#   ros2 launch unitree_lidar_ros2 launch.py                    # default: the ESP32 (Espressif)
+#   ros2 launch unitree_lidar_ros2 launch.py port:=/dev/ttyUSB0
+def _resolve_port(spec):
+  try:
+    from robot_operation.serial_ports import resolve_port
+  except ImportError:
+    return spec   # robot_operation が無ければ /dev/... としてそのまま使う
+  return resolve_port(spec)
+
+
+def launch_setup(context):
+  port = _resolve_port(LaunchConfiguration('port').perform(context))
   # Run unitree lidar
   node1 = Node(
     package='unitree_lidar_ros2',
@@ -12,7 +27,7 @@ def generate_launch_description():
     name='unitree_lidar_ros2_node',
     output='screen',
     parameters= [
-              {'port': '/dev/ttyUSB0'},
+              {'port': port},
               {'rotate_yaw_bias': 0.0},
               {'range_scale': 0.001},
               {'range_bias': 0.0},
@@ -38,4 +53,12 @@ def generate_launch_description():
   # )
   # return LaunchDescription([node1, rviz_node])
 
-  return LaunchDescription([node1])
+  return [node1]
+
+
+def generate_launch_description():
+  return LaunchDescription([
+    DeclareLaunchArgument('port', default_value='Espressif',
+                          description='/dev/... or a device name in /dev/serial/by-id'),
+    OpaqueFunction(function=launch_setup),
+  ])

@@ -97,7 +97,7 @@ class Launcher(Node):
         self.mode_port = p('mode_port', 8081).value
         self.token = p('token', '').value
         self.launch_args = p('launch_args', '').value       # 全モードの ros2 launch に足す引数
-        self.arduino_port = p('arduino_port', '/dev/ttyACM0').value
+        self.arduino_port = p('arduino_port', 'Arduino').value   # /dev/... か機器の名前
         self.calib_dir = os.path.expanduser(p('calib_dir', '~/drive_calib').value)
         self.log_dir = os.path.expanduser(p('log_dir', '~/robot_logs').value)
         self.map_dir = os.path.expanduser(p('map_dir', '~/robot_maps').value)

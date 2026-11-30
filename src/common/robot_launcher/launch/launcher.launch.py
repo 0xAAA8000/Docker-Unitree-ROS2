@@ -20,7 +20,7 @@ def generate_launch_description():
         DeclareLaunchArgument('token', default_value=''),
         DeclareLaunchArgument('launch_args', default_value='',
                               description='全モードの ros2 launch に足す引数 (例 "lidar:=l1")'),
-        DeclareLaunchArgument('arduino_port', default_value='/dev/ttyACM0'),
+        DeclareLaunchArgument('arduino_port', default_value='Arduino'),
         DeclareLaunchArgument('start_mode', default_value='',
                               description='起動時に自動で始めるモード (goal / calibration, 空なら待つ)'),
         Node(

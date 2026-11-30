@@ -23,6 +23,7 @@ import rclpy
 from rclpy.node import Node
 import yaml
 
+from robot_operation import serial_ports
 from robot_operation.arduino import Arduino, SERVO_MAX, SERVO_MIN
 
 
@@ -52,7 +53,7 @@ class CmdVelConverter(Node):
         super().__init__('cmd_vel_converter')
         p = self.declare_parameter
         self.topic = p('cmd_vel_topic', '/cmd_vel').value
-        self.port = p('port', '/dev/ttyACM0').value
+        self.port = p('port', serial_ports.ARDUINO).value   # /dev/... か機器の名前
         self.baud = p('baud', 115200).value
         self.dry_run = p('dry_run', False).value            # True: シリアルに送らずログだけ
         self.rate = p('rate', 20.0).value                   # 指令の送信周期 [Hz]

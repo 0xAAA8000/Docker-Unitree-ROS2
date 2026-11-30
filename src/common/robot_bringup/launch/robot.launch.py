@@ -1,7 +1,7 @@
 """実機を一括起動する: LiDAR ドライバ -> lidar_bridge + Point-LIO -> Nav2 -> Arduino 変換.
 
   ros2 launch robot_bringup robot.launch.py                 # 全部 (機種は $ROS2_TARGET, 無ければ l2)
-  ros2 launch robot_bringup robot.launch.py lidar:=l1 lidar_port:=/dev/serial/by-id/...
+  ros2 launch robot_bringup robot.launch.py lidar:=l1 lidar_port:=Espressif arduino_port:=Arduino
   ros2 launch robot_bringup robot.launch.py nav:=false operation:=false   # 地図作り・確認だけ
   ros2 launch robot_bringup robot.launch.py dry_run:=true   # Arduino に送らずログに出すだけ
   ros2 launch robot_bringup robot.launch.py web_token:=abcd # スマホは http://<IP>:8080/?key=abcd
@@ -26,6 +26,7 @@ from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
+from robot_operation import serial_ports
 
 
 def _launch(pkg, name):
@@ -45,7 +46,10 @@ def _driver(context):
         return []   # driver:=false ならドライバのパッケージを探さない
     lidar = LaunchConfiguration('lidar').perform(context)
     enabled = IfCondition(LaunchConfiguration('driver'))
+    # ポートは /dev/... か機器の名前 (robot_operation/serial_ports.py). 空なら機種ごとの既定
+    port_spec = LaunchConfiguration('lidar_port').perform(context)
     if lidar == 'l1':
+        port = serial_ports.resolve_port(port_spec or serial_ports.LIDAR_L1)
         # L1 の launch.py はポートが固定なので, 同じ設定でノードを直接起動する
         return [Node(
             package='unitree_lidar_ros2',
@@ -53,7 +57,7 @@ def _driver(context):
             name='unitree_lidar_ros2_node',
             output='screen',
             parameters=[{
-                'port': LaunchConfiguration('lidar_port'),
+                'port': port,
                 'rotate_yaw_bias': 0.0,
                 'range_scale': 0.001,
                 'range_bias': 0.0,
@@ -67,11 +71,14 @@ def _driver(context):
             }],
             condition=enabled,
         )]
+    l2_serial = LaunchConfiguration('l2_connection').perform(context) == 'serial'
     return [IncludeLaunchDescription(
         _launch('unitree_lidar_ros2', 'launch.py'),
         launch_arguments={
             'connection': LaunchConfiguration('l2_connection'),
-            'serial_port': LaunchConfiguration('lidar_port'),
+            # L2 は serial 接続のときだけ使う (ethernet なら名前を探さない)
+            'serial_port': (serial_ports.resolve_port(port_spec)
+                            if port_spec and l2_serial else '/dev/ttyACM0'),
             'lidar_ip': LaunchConfiguration('l2_lidar_ip'),
             'local_ip': LaunchConfiguration('l2_local_ip'),
             'rviz': 'false',
@@ -156,8 +163,9 @@ def generate_launch_description():
                               description='スマホから目的地を送る Web サーバーを起動するか'),
         DeclareLaunchArgument('rviz', default_value='false',
                               description='RViz を起動するか (ラズパイでは PC 側で開く)'),
-        DeclareLaunchArgument('lidar_port', default_value='/dev/ttyUSB0',
-                              description='LiDAR のシリアルポート (L1, または L2 の serial 接続)'),
+        DeclareLaunchArgument('lidar_port', default_value='',
+                              description='LiDAR のポート (L1, または L2 の serial 接続). /dev/... か'
+                                          '機器の名前. 空なら L1 は "Espressif", L2 は /dev/ttyACM0'),
         DeclareLaunchArgument('l2_connection', default_value='ethernet',
                               description="L2 の接続方式 'ethernet' or 'serial'"),
         DeclareLaunchArgument('l2_lidar_ip', default_value='192.168.1.62'),
@@ -166,8 +174,9 @@ def generate_launch_description():
                               description='Nav2 のパラメータファイル'),
         DeclareLaunchArgument('nav_delay', default_value='5.0',
                               description='Point-LIO の起動から Nav2 を起動するまでの秒数'),
-        DeclareLaunchArgument('arduino_port', default_value='/dev/ttyACM0',
-                              description='Arduino のシリアルポート'),
+        DeclareLaunchArgument('arduino_port', default_value=serial_ports.ARDUINO,
+                              description='Arduino のポート. /dev/... か機器の名前 '
+                                          '(/dev/serial/by-id の名前に含まれる語)'),
         DeclareLaunchArgument('dry_run', default_value='false',
                               description='true なら Arduino に送らずログに出すだけ'),
         DeclareLaunchArgument('calibration_file', default_value='',

@@ -68,6 +68,11 @@ for dev in /dev/ttyACM*; do
     fi
 done
 
+# 機器の名前でポートを探す (robot_operation/serial_ports.py) ための /dev/serial/by-id
+if [ -d /dev/serial ]; then
+    DEVICE_ARGS+=(-v /dev/serial:/dev/serial:ro)
+fi
+
 GPU_ARGS=()
 if docker info --format '{{json .Runtimes}}' 2>/dev/null | grep -q nvidia; then
     GPU_ARGS+=(--runtime=nvidia)
