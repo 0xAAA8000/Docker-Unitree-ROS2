@@ -1,26 +1,35 @@
 #!/bin/bash
-# Arduino (/dev/ttyACM0) が刺さったら robot_bringup を自動で起動するように設定する.
+# Arduino と LiDAR が両方つながったら, モード選択の画面 (robot_launcher) を自動で起動するように設定する.
 #
 #   ./scripts/install-autostart.sh l2          # 設定する (L1 なら l1)
 #   ./scripts/install-autostart.sh uninstall   # 元に戻す
 #
-# 作るもの
-#   /etc/udev/rules.d/99-robot-bringup.rules     ttyACM0 が現れたら robot-bringup.service を起動
-#   /etc/systemd/system/robot-bringup.service    ttyACM0 が抜けたら止まる. 実行ユーザーはこのスクリプトを実行した人
-#   /etc/default/robot-bringup                   ワークスペースや launch 引数の設定 (既にあれば上書きしない)
+# 待つデバイスは robot_config の robots/<ROBOT_NAME>.yaml の robot.arduino_port と robot.lidar.port
+# (L2 を ethernet でつなぐなら Arduino だけ). 名前 (/dev/arduino, /dev/lidar) は setup-raspi.sh が付ける.
+# 設定ファイルのポートを変えたら, このスクリプトを再実行する.
 #
-# 環境変数: WS=~/ros2_ws (setup-raspi.sh と同じビルド先), PORT=/dev/ttyACM0
+# 作るもの
+#   /etc/udev/rules.d/99-robot-bringup.rules         どれかが現れたら robot-bringup-check.service を起動
+#   /etc/systemd/system/robot-bringup-check.service  全部そろっていれば robot-bringup.service を起動 (起動時にも確かめる)
+#   /etc/systemd/system/robot-bringup.service        どれかが抜けたら止まる. 実行ユーザーはこのスクリプトを実行した人
+#   /etc/default/robot-bringup                       ワークスペースや launch 引数の設定 (既にあれば上書きしない)
+#
+# 環境変数: WS=~/ros2_ws (setup-raspi.sh と同じビルド先), ROBOT_NAME (既定は /etc/default/robot-bringup の値か rc_car),
+#           DEVICES="/dev/arduino /dev/lidar" (待つデバイスを設定ファイルではなくこれにする)
 set -euo pipefail
 
 REPO=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 SERVICE=robot-bringup.service
+CHECK=robot-bringup-check.service
+CHECK_UNIT=/etc/systemd/system/$CHECK
 RULE=/etc/udev/rules.d/99-robot-bringup.rules
 UNIT=/etc/systemd/system/$SERVICE
 CONF=/etc/default/robot-bringup
 
 if [[ "${1:-}" == "uninstall" ]]; then
     sudo systemctl stop "$SERVICE" 2>/dev/null || true
-    sudo rm -f "$RULE" "$UNIT"
+    sudo systemctl disable "$CHECK" 2>/dev/null || true
+    sudo rm -f "$RULE" "$UNIT" "$CHECK_UNIT"
     sudo systemctl daemon-reload
     sudo udevadm control --reload-rules
     echo "削除した ($CONF は残している. 不要なら sudo rm $CONF)"
@@ -37,9 +46,31 @@ if [[ $EUID -eq 0 ]]; then
     exit 1
 fi
 WS=${WS:-$HOME/ros2_ws}
-PORT=${PORT:-/dev/ttyACM0}
-KERNEL=$(basename "$PORT")
-DEV_UNIT=$(systemd-escape --path --suffix=device "$PORT")
+if [[ -z "${ROBOT_NAME:-}" && -f "$CONF" ]]; then
+    ROBOT_NAME=$(sed -n 's/^ROBOT_NAME=//p' "$CONF" | tail -n 1)
+fi
+ROBOT_NAME=${ROBOT_NAME:-rc_car}
+if [[ -n "${DEVICES:-}" ]]; then
+    read -r -a devs <<< "$DEVICES"
+else
+    mapfile -t devs < <(python3 "$REPO/scripts/robot_usb.py" required --robot "$ROBOT_NAME")
+fi
+if [[ ${#devs[@]} -eq 0 ]]; then
+    echo "待つデバイスが無い" >&2
+    exit 1
+fi
+dev_units=()
+udev_lines=()
+for d in "${devs[@]}"; do
+    dev_units+=("$(systemd-escape --path --suffix=device "$d")")
+    rel=${d#/dev/}
+    if [[ "$rel" == tty* && "$rel" != */* ]]; then
+        key="KERNEL==\"$rel\""          # /dev/ttyACM0 のような元の名前
+    else
+        key="SYMLINK==\"$rel\""         # /dev/arduino や /dev/serial/by-id/... のような別名
+    fi
+    udev_lines+=("SUBSYSTEM==\"tty\", $key, TAG+=\"systemd\", ENV{SYSTEMD_WANTS}+=\"$CHECK\"")
+done
 if [[ ! -f "$WS/install/setup.bash" ]]; then
     echo "警告: $WS/install/setup.bash が無い. 先に ./scripts/setup-raspi.sh $TARGET でビルドする" >&2
 fi
@@ -51,14 +82,13 @@ fi
 if [[ ! -f "$CONF" ]]; then
     sudo tee "$CONF" >/dev/null <<CONFEOF
 # robot-bringup.service の設定 (scripts/autostart/robot-bringup.sh が読む). 変更後は
-#   sudo systemctl restart robot-bringup   (または Arduino を挿し直す)
+#   sudo systemctl restart robot-bringup   (または Arduino か LiDAR を挿し直す)
 ROS_WS=$WS
 ROS2_TARGET=$TARGET
 ROS_DOMAIN_ID=0
-# 設定を使うロボット (src/common/robot_config/config/robots/<名前>.yaml). ポートなどはそのファイルに書く
-ROBOT_NAME=rc_car
-# udev が監視する Arduino のデバイス (ノードが使うポートは robots/<名前>.yaml の robot.arduino_port)
-ARDUINO_PORT=$PORT
+# 設定を使うロボット (src/common/robot_config/config/robots/<名前>.yaml). ポートなどはそのファイルに書く.
+# 変えたら install-autostart.sh を再実行する (そろうまで待つデバイスがそのファイルのポートで決まるため)
+ROBOT_NAME=$ROBOT_NAME
 # robot.launch.py に渡す引数 (空白区切り). 例:
 #   ROBOT_LAUNCH_ARGS="calibration_file:=$HOME/drive_calib/<日時>/summary.yaml web_token:=abcd"
 ROBOT_LAUNCH_ARGS=""
@@ -74,11 +104,11 @@ fi
 
 # ---------- systemd ----------
 sudo tee "$UNIT" >/dev/null <<UNITEOF
-# scripts/install-autostart.sh が作成. $PORT が現れると udev から起動され, 抜けると止まる
+# scripts/install-autostart.sh が作成. ${devs[*]} がそろうと $CHECK から起動され, どれかが抜けると止まる
 [Unit]
-Description=robot_bringup ($PORT の Arduino が刺さったら起動)
-BindsTo=$DEV_UNIT
-After=$DEV_UNIT network-online.target
+Description=robot_bringup (${devs[*]} がそろったら起動)
+BindsTo=${dev_units[*]}
+After=${dev_units[*]} network-online.target
 Wants=network-online.target
 
 [Service]
@@ -98,23 +128,46 @@ RestartSec=10
 UNITEOF
 echo "作成: $UNIT"
 
+# デバイスが 1 つ現れるたびと起動時に呼ばれ, 全部そろっていれば本体を起動する.
+# udevadm settle で, 同時に挿したときや起動直後に, もう一方の名前ができるのを待つ
+test_all=""
+for d in "${devs[@]}"; do test_all+="[ -e $d ] && "; done
+sudo tee "$CHECK_UNIT" >/dev/null <<UNITEOF
+# scripts/install-autostart.sh が作成. ${devs[*]} が全部あれば $SERVICE を起動する
+[Unit]
+Description=${devs[*]} がそろっていれば $SERVICE を起動
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'udevadm settle --timeout=10; if ${test_all}true; then systemctl --no-block start $SERVICE; else echo "${devs[*]} がそろっていないので待つ"; fi'
+
+[Install]
+WantedBy=multi-user.target
+UNITEOF
+echo "作成: $CHECK_UNIT"
+
 # ---------- udev ----------
-sudo tee "$RULE" >/dev/null <<RULEEOF
-# scripts/install-autostart.sh が作成. $PORT が現れたら $SERVICE を起動する
-SUBSYSTEM=="tty", KERNEL=="$KERNEL", TAG+="systemd", ENV{SYSTEMD_WANTS}+="$SERVICE"
-RULEEOF
+{
+    echo "# scripts/install-autostart.sh が作成. ${devs[*]} のどれかが現れたら $CHECK で全部そろったか確かめる"
+    printf '%s\n' "${udev_lines[@]}"
+} | sudo tee "$RULE" >/dev/null
 echo "作成: $RULE"
 
 sudo systemctl daemon-reload
+sudo systemctl enable "$CHECK" >/dev/null
 sudo udevadm control --reload-rules
-if [[ -e "$PORT" ]]; then
-    # 既に刺さっているときは, 今の分にもルールを当てて起動する
-    sudo udevadm trigger --action=add "$PORT"
-    echo "$PORT は刺さっているので起動した"
+# 既に挿さっているときは今すぐ確かめる
+sudo systemctl start "$CHECK"
+state=$(systemctl is-active "$SERVICE" || true)
+if [[ "$state" == active || "$state" == activating ]]; then
+    echo "${devs[*]} がそろっているので起動した"
+else
+    echo "${devs[*]} がそろっていないので, そろったら起動する"
 fi
 cat <<MSG
 
-設定した. ログ:   journalctl -u $SERVICE -f
+設定した. 待つデバイス: ${devs[*]} (robots/$ROBOT_NAME.yaml)
+          ログ:   journalctl -u $SERVICE -f   (そろったかどうかは journalctl -u $CHECK)
           状態:   systemctl status $SERVICE
-          止める: sudo systemctl stop $SERVICE  (Arduino を抜いても止まる)
+          止める: sudo systemctl stop $SERVICE  (どれかを抜いても止まる)
 MSG

@@ -14,7 +14,7 @@ Docker イメージ (sim 含む) は[最後の節](#docker-で動かす-任意)�
 * [中身](#中身) / [セットアップ](#セットアップ-ubuntu-2204--raspberry-pi) / [設定 (`robot_config`)](#設定-robot_config)
 * [スマホでモードを選んで起動する](#スマホでモードを選んで起動する-robot_launcher) /
   [スマホから地図をタップして目的地を送る](#スマホから地図をタップして目的地を送る-robot_map--robot_goal-web)
-* [コマンドで起動する](#コマンドで起動する-robot_bringup--robot_goal) (Arduino を挿したら自動で起動する設定を含む)
+* [コマンドで起動する](#コマンドで起動する-robot_bringup--robot_goal) (Arduino と LiDAR がつながったら自動で起動する設定を含む)
 * [LiDAR から Arduino までの仕組みと調整](#lidar-から-arduino-までの仕組みと調整)
 * [走行キャリブレーション](#走行キャリブレーション-robot_operation-calibrate_drive)
 * [Point-LIO だけを動かす](#point-lio-だけを動かす) / [Point-LIO のバージョン](#point-lio-のバージョンについて)
@@ -24,9 +24,9 @@ Docker イメージ (sim 含む) は[最後の節](#docker-で動かす-任意)�
 
 1. **入れる**: ロボット (Raspberry Pi など) で `./scripts/setup-raspi.sh l1` を実行する ([セットアップ](#セットアップ-ubuntu-2204--raspberry-pi))。
 2. **ロボットの設定を書く**: `src/common/robot_config/config/robots/rc_car.yaml` に LiDAR の取付と
-   ポート (`/dev/serial/by-id/...`) を書く。取付角度と地面の高さは `ros2 run lidar_bridge ground_check` で確かめる
+   USB 機器の見分け方 (`robot.usb_devices`。[下記](#usb-機器に固定の名前を付ける)) を書く。取付角度と地面の高さは `ros2 run lidar_bridge ground_check` で確かめる
    ([設定](#設定-robot_config)、[仕組みと調整](#lidar-から-arduino-までの仕組みと調整))。
-3. **自動で起動するようにする**: `./scripts/install-autostart.sh l1` (Arduino を挿すとモード選択の画面が起動する)。
+3. **自動で起動するようにする**: `./scripts/install-autostart.sh l1` (Arduino と LiDAR が両方つながるとモード選択の画面が起動する)。
 4. **走行キャリブレーション**: スマホで `http://<IP>:8080` を開き、「キャリブレーション」を選んで計測し、結果を「使う」。
 5. **走らせる**: 「目的地設定の自走」を選び、地図をタップして目的地を送る。
 
@@ -87,7 +87,7 @@ Docker イメージ (sim 含む) は[最後の節](#docker-で動かす-任意)�
 ## セットアップ (Ubuntu 22.04 / Raspberry Pi)
 
 Raspberry Pi (Ubuntu 22.04 / arm64) や PC に ROS 2 Humble と本リポジトリを入れます。
-`scripts/setup-raspi.sh` が ROS 2 のインストール、依存パッケージ、`dialout` グループへの追加、
+`scripts/setup-raspi.sh` が ROS 2 のインストール、依存パッケージ、`dialout` グループへの追加、USB 機器の固定の名前 (`/dev/lidar` など)、
 外部リポジトリの取得、ビルド、`~/.bashrc` への設定追記までを行います (何度実行してもよい)。
 
 ```bash
@@ -102,14 +102,43 @@ source ~/.bashrc
   Python を書き換えれば再ビルドなしで反映されます。C++ を変えたら同じスクリプトを再実行します。
 * 新しいパッケージを足したとき、C++ を変えたとき、外部リポジトリのコミットやパッチを変えたときも、このスクリプトを再実行します。
 * ふだんはスマホのモード選択 ([下記](#スマホでモードを選んで起動する-robot_launcher)) から起動し、
-  Arduino を挿したら自動で起動するようにできます ([下記](#arduino-を挿したら自動で起動する-install-autostartsh))。
+  Arduino と LiDAR がつながったら自動で起動するようにできます ([下記](#arduino-と-lidar-がつながったら自動で起動する-install-autostartsh))。
 * rviz2 は入れていません。同じネットワークの PC で `ROS_DOMAIN_ID` をそろえて rviz2 を開きます
   (ラズパイにも入れるなら `WITH_RVIZ=1`)。
 * ラズパイには RTC が無いので、起動直後は時計がずれていて、NTP で同期した瞬間に時刻が飛びます。
   Point-LIO は時刻が戻ると `loop back` でデータを捨てるので、`timedatectl` で
   `System clock synchronized: yes` になってから起動してください。
-* L1 (`/dev/ttyUSB*`) と Arduino (`/dev/ttyACM*`) は挿す順で番号が変わることがあるので、
-  `robots/<名前>.yaml` の `robot.lidar.port` / `robot.arduino_port` を `/dev/serial/by-id/...` にするのが確実です。
+* LiDAR と Arduino には固定の名前 (`/dev/lidar`、`/dev/arduino`) を付けます ([下記](#usb-機器に固定の名前を付ける))。
+
+### USB 機器に固定の名前を付ける
+
+LiDAR の UART 変換 (ESP32) も Arduino も `/dev/ttyACM*` になり、挿す順で番号が入れ替わります。
+`setup-raspi.sh` が `robots/<名前>.yaml` の `robot.usb_devices` から udev の規則
+(`/etc/udev/rules.d/90-robot-serial.rules`) を作り、挿す順や挿す USB の口に関係なく
+`/dev/<名前>` がその機器を指すようにします。vendor と product で見分けるので、同じ機種ならどの PC・どの個体でも同じ名前になります。
+
+```yaml
+robot:
+  lidar:
+    port: /dev/lidar
+  arduino_port: /dev/arduino
+  usb_devices:
+    lidar: {vendor: "303a", product: "1001"}      # ESP32 (USB JTAG/serial debug unit)
+    arduino: {vendor: "2341", product: "0042"}    # Arduino Mega 2560 (純正)
+```
+
+* 値は機器を挿して `udevadm info -a -n /dev/ttyACM0 | grep -E 'idVendor|idProduct|serial'` の最初の行から写します。
+  同じ機種を 2 台使うときは `serial: "..."` も書きます (その個体だけになります)。
+* yaml を書き換えたら `setup-raspi.sh` を再実行するか、規則だけを作り直します。
+
+```bash
+python3 scripts/robot_usb.py rules | sudo tee /etc/udev/rules.d/90-robot-serial.rules
+sudo udevadm control --reload-rules && sudo udevadm trigger --subsystem-match=tty
+python3 scripts/robot_usb.py check      # /dev/lidar -> /dev/ttyACM1 のように表示される
+```
+
+* ROBOT_NAME で別のロボットの設定を使います (例 `ROBOT_NAME=my_car ./scripts/setup-raspi.sh l1`)。
+* ModemManager がつないだ機器をモデムかどうか調べて勝手に文字を送らないように、規則で除外しています。
 
 ## 設定 (`robot_config`)
 
@@ -161,8 +190,8 @@ ros2 run robot_config show nav2 --robot sim         # sim の Nav2 のパラメ�
   起動し直すので、地図と自己位置はモードごとに最初からになります。
 * モードごとの出力は `~/robot_logs/<日時>_<モード>.log` に保存されます。起動に失敗したときは、
   止まった段階とログの最後の部分が画面に出ます。
-* モードを止めるたびに、Point-LIO が保存した地図 (`PCD/scans.pcd`) を `~/robot_maps/<日時>_<モード>.pcd` に移します
-  (次のモードで上書きされないように)。
+* 目的地設定の自走では、`robot_map` が貯めた地図 (ボクセル地図) を `~/robot_maps/<日時>_goal.pcd` に保存します
+  (60 秒ごとと、モードを止めたとき)。キャリブレーションのモードは地図を作りません。
 * 自動起動 (`scripts/start_ros.sh`、`scripts/autostart/robot-bringup.sh`) はこの `launcher` を起動します。
   モードを順に止める時間が要るので、サービスの `TimeoutStopSec` は 60 秒程度にしてください。
 * `launcher` のポートや保存先は `robot_config` の `nodes.launcher` から読みます。各モードにはロボット名 (`robot:=`) を渡します。
@@ -191,7 +220,7 @@ ros2 run robot_launcher launcher --ros-args -p token:=abcd -p launch_args:="dry_
 ```bash
 ros2 launch robot_bringup robot.launch.py                        # 地図作り + Web
 ros2 launch robot_bringup robot.launch.py web_token:=abcd        # http://<IP>:8080/?key=abcd の人だけ操作できる
-ros2 launch robot_bringup robot.launch.py map_pcd:=$HOME/maps/scans.pcd   # 保存済みの地図から始める
+ros2 launch robot_bringup robot.launch.py map_pcd:=$HOME/robot_maps/<日時>_goal.pcd   # 保存済みの地図から始める
 ```
 
 単体で起動する場合:
@@ -217,19 +246,31 @@ ros2 run robot_goal web --ros-args -p port:=8082 -p token:=abcd
 | 1 本指でドラッグ / 2 本指で広げる・縮める | 地図の移動 / 拡大・縮小 (移動すると「追従」が切れる) |
 | この地点へ送信 | 候補を Nav2 に送る (送るまでは走り出さない) |
 | 停止 (取消) | 走行中のゴールを取り消す |
-| 追従 / 全体 | ロボットを中心に表示 / 観測済みの範囲を全部表示 |
+| 地図 / 全体コスト / 近くコスト / 3D | 表示の切り替え ([下記](#表示の切り替え-2d-の-costmap-と-3d-地図)) |
+| 追従 / 全体 | ロボットを中心に表示 / 観測済みの範囲を全部表示 (3D では視点を車両の斜め後ろに戻す) |
 | 障害物を消す | Nav2 の costmap に残った障害物 (誤検知) をすべて消す。見えている障害物はすぐ付き直る |
 | モード | モード選択の画面に戻る (モード選択から起動したときだけ出る) |
 
 上の帯に、地図・現在地の受信状況、Nav2 の接続、走行状態と残り距離が出ます。
 
-Nav2 の costmap を見るときは、表示する地図を差し替えた 2 つ目の Web サーバーを起動します
-(`http://<IP>:8090`)。黒が障害物、赤がロボットの中心が入るとぶつかる範囲、
-オレンジが障害物から離れたい範囲 (濃いほど近い) です。
+### 表示の切り替え (2D の costmap と 3D 地図)
 
-```bash
-ros2 run robot_goal web --ros-args -r __node:=costmap_web -p map_topic:=/global_costmap/costmap -p port:=8090
-```
+| 表示 | 中身 |
+| --- | --- |
+| 地図 | `robot_map` の 2D 地図 (`/map`) |
+| 全体コスト | Nav2 の経路計画用の costmap (`/global_costmap/costmap`、車体の周り 30 m) |
+| 近くコスト | Nav2 の経路追従用の costmap (`/local_costmap/costmap`、車体の周り 3 m) |
+| 3D | `robot_map` の 3D 地図 (ボクセル) のうち、車両から見えている範囲 |
+
+* costmap の色: 黒が障害物、赤がロボットの中心が入るとぶつかる範囲、オレンジが障害物から離れたい範囲 (濃いほど近い)、
+  灰色が未知です。Nav2 には毎回全体を配信させています (`always_send_full_costmap: true`)。
+* 3D: 形は Point-LIO の点群から作ったボクセル (Point-LIO の地図の粗さ 0.1 m)、色は `obstacle_detector` の
+  分類 (床・坂・障害物。障害物は 2 回見てから付ける。車体より高い所は未分類) です。範囲は、直近 1 秒の点が
+  届いた水平距離の 95% 点 (上限 15 m) の円の中です。1 本指で車両を中心に回転、2 本指で拡大・移動します
+  (2 本指で動かすと「追従」が切れます)。
+* 取りに行くのは表示中のものだけです。3D は最初に範囲内の全体を、そのあとは 1 秒ごとに差分 (増えた・
+  色が変わった・範囲から出たボクセル) だけを受け取ります。3D 表示の Three.js (約 670 KB) は最初に 3D を開いたときに
+  読み込みます (ロボットから配信するので、スマホがインターネットにつながっていなくても使えます)。
 
 ### 地図の作り方 (`robot_map`)
 
@@ -242,8 +283,14 @@ Point-LIO の `/cloud_registered` (map 座標の点群、毎スキャン) を ba
   人が横切った跡は、その後に床がたくさん見えれば空きに戻ります。
 * ロボットから `max_range` (15 m) より遠い点は使いません。
 * `/map` は変化があったときに 1 秒ごとに配信します (transient_local なので、後から起動したノードも受け取れます)。
-* `pcd_file` を指定すると、保存済みの地図 (Point-LIO の `scans.pcd` など) を最初に読み込みます。
+* `pcd_file` を指定すると、保存済みの地図 (下のボクセル地図や、Point-LIO の `scans.pcd`) を最初に読み込みます。
   床の高さは点の高さの分布から自動で推定します (`pcd_ground_z` で指定も可)。
+* **地図の保存 (ボクセル地図)**: 同じ点群を、Point-LIO の地図の粗さ (`filter_size_map`、0.1 m) のボクセルにまとめて貯め、
+  60 秒ごとと終了時に `.pcd` (ボクセルの中心) に書きます。保存先は `save_file`
+  (`robot.launch.py` の `map_save:=`、空なら `~/robot_maps/<起動日時>_map.pcd`)。2 回以上のスキャンで点が入った
+  ボクセルだけを保存します (通った人などを除く)。同じ場所を何度見ても 1 つにまとまるので、100 万ボクセルで約 10 MB です。
+* Point-LIO の地図の保存 (`pcd_save_en`) は止めてあります。全スキャンの点をまとめずにメモリに貯め続け、
+  10 分ほどで数百 MB になるためです。
 * Nav2 は今のところ `/map` を使いません (global costmap は rolling window のまま)。図の Nav2 への `/map` は将来の案です。
 
 
@@ -275,10 +322,12 @@ ros2 run robot_goal goal                # 対話モード (h でヘルプ, c で
 
 到着・失敗まで残り距離を表示し、Ctrl-C でゴールを取り消して終了します。
 
-### Arduino を挿したら自動で起動する (`install-autostart.sh`)
+### Arduino と LiDAR がつながったら自動で起動する (`install-autostart.sh`)
 
-Arduino (`/dev/ttyACM0`) が現れたらモード選択の画面 (`robot_launcher` の `launcher`) を起動し、抜いたら止めます。
-udev が systemd のサービス `robot-bringup.service` を起動する仕組みです。
+Arduino と LiDAR が両方つながったらモード選択の画面 (`robot_launcher` の `launcher`) を起動し、どちらかを抜いたら止めます。
+待つデバイスは `robots/<名前>.yaml` の `robot.arduino_port` と `robot.lidar.port` です (L2 を ethernet でつなぐなら Arduino だけ)。
+どちらかが現れるたびに udev が `robot-bringup-check.service` を起動し、全部そろっていれば `robot-bringup.service` を起動します
+(電源を入れたときにも確かめます)。ポートや `ROBOT_NAME` を変えたら、このスクリプトを再実行します。
 
 ```bash
 ./scripts/install-autostart.sh l1          # sudo は付けない (ロボットを動かすユーザーで実行). L2 なら l2
@@ -287,8 +336,8 @@ udev が systemd のサービス `robot-bringup.service` を起動する仕組�
 
 * 設定は `/etc/default/robot-bringup` に書きます (ワークスペースの場所、`ROS_DOMAIN_ID`、使うロボット `ROBOT_NAME`、
   launch 引数 `ROBOT_LAUNCH_ARGS="calibration_file:=... web_token:=..."` など)。ポートなどロボットの設定は
-  `robot_config` の `robots/<名前>.yaml` に書きます (`ARDUINO_PORT` は udev が監視するデバイスだけに使う)。
-  変更したら `sudo systemctl restart robot-bringup` するか、Arduino を挿し直します。
+  `robot_config` の `robots/<名前>.yaml` に書きます。
+  変更したら `sudo systemctl restart robot-bringup` するか、Arduino か LiDAR を挿し直します。
 * ログは `journalctl -u robot-bringup -f`、状態は `systemctl status robot-bringup` で見ます。
 * systemd から起動したプロセスは `~/.bashrc` を読みません。そのため
   `scripts/autostart/robot-bringup.sh` が ROS とワークスペースの `setup.bash` を読み込んでから起動します。
@@ -359,8 +408,7 @@ ros2 launch robot_operation operation.launch.py calibration_file:=$HOME/drive_ca
   `min_forward_throttle` / `min_backward_throttle` に「止まった状態から確実に動き出すスロットル」を設定します。
   動く間はこの値を下回りません (キャリブレーションの結果では上書きされません。0 で無効)。
 * `/cmd_vel` が 0.5 秒途絶えるとスロットル 0 を送ります。
-* LiDAR (L1 は `/dev/ttyUSB0`) と Arduino の USB シリアルが同じ名前にならないよう、
-  `robots/<名前>.yaml` の `robot.lidar.port` / `robot.arduino_port` を `/dev/serial/by-id/...` にするのが確実です。
+* LiDAR と Arduino のポートは固定の名前 (`/dev/lidar`、`/dev/arduino`) を使います ([USB 機器に固定の名前を付ける](#usb-機器に固定の名前を付ける))。
 
 ### 決めた秒数だけ前進して点群を記録する (`drive_forward`)
 
@@ -373,8 +421,8 @@ ros2 run robot_operation drive_forward --speed 0.3 --duration 5 --bag ~/bags/for
 
 * Docker のコンテナで動かすときは、記録先をコンテナを終了しても消えない、マウントしている場所 (`/opt/common_ws/src` など) にします。
 * Ctrl-C で中止すると速度 0 を送ってから終了します。
-* Point-LIO が作った地図は、real.launch.py を Ctrl-C で終了したときに
-  `src/common/point_lio_ros2/PCD/scans.pcd` に保存されます (モード選択から起動したときは `~/robot_maps/` に移ります)。
+* 地図は `robot_map` が保存します ([地図の作り方](#地図の作り方-robot_map))。`real.launch.py` だけを起動したときは保存されません
+  (Point-LIO の保存は止めてある)。
 
 ## 走行キャリブレーション (`robot_operation calibrate_drive`)
 

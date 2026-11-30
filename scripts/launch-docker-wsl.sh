@@ -56,6 +56,13 @@ IMAGE="${IMAGE}/${TARGET}:${TAG}"
 xhost +local:root >/dev/null 2>&1 || true
 
 DEVICE_ARGS=()
+# setup-raspi.sh が付けた固定の名前 (robot_config の robot.usb_devices). コンテナにも同じ名前で渡す
+for dev in /dev/lidar /dev/arduino; do
+    if [ -e "$dev" ]; then
+        DEVICE_ARGS+=(--device="$(readlink -f "$dev")":"$dev")
+        echo "[ info ] Enable: $dev"
+    fi
+done
 if [ -e /dev/ttyUSB0 ]; then
     DEVICE_ARGS+=(--device=/dev/ttyUSB0)
     echo "[ info ] USB LiDAR Enable"
