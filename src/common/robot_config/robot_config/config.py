@@ -237,7 +237,8 @@ class Config:
         for costmap in ('local_costmap', 'global_costmap'):
             out[costmap] = {costmap: {'ros__parameters': {'footprint': footprint,
                                                            'use_sim_time': self.sim}}}
-        for server in ('controller_server', 'planner_server', 'bt_navigator', 'behavior_server'):
+        for server in ('controller_server', 'planner_server', 'bt_navigator', 'behavior_server',
+                       'velocity_smoother'):
             out[server] = {'ros__parameters': {'use_sim_time': self.sim}}
         if turning:
             r = turning['planner_radius']

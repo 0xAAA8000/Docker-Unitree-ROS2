@@ -76,15 +76,23 @@ nodes:
         general_goal_checker: # ゴール判定
           xy_goal_tolerance: 0.20  # 距離
         FollowPath:
-          desired_linear_vel: 0.3                   # ドアを通るのでゆっくり
-          lookahead_dist: 0.6                       # 小さい車体なので近くを見る (最小旋回半径 約 0.8 m)
-          min_lookahead_dist: 0.4
-          max_lookahead_dist: 1.0
+          # 最高速度 [m/s]. カーブ (最小旋回半径の 1.2 倍より急), 障害物の近く, 目的地の手前では RPP が下げる.
+          # velocity_smoother の max_velocity / min_velocity (common.yaml) もこれ以上にする.
+          # スロットルは cmd_vel_converter の max_throttle で止まるので, それで出る速度
+          # ((max_throttle - 不感帯) x ゲイン) より速くはならない
+          desired_linear_vel: 1.0
+          # 先読み距離 = 速度 x lookahead_time を min / max で挟む (1.0 m/s で 1.5 m, 遅いときは 0.8 m).
+          # 速いのに近くを見ると蛇行し, 遅いのに遠くを見ると角を内側に切る
+          use_velocity_scaled_lookahead_dist: true
+          lookahead_time: 1.5
+          lookahead_dist: 0.8
+          min_lookahead_dist: 0.8
+          max_lookahead_dist: 2.0
     local_costmap:
       local_costmap:
         ros__parameters:
-          width: 3
-          height: 3
+          width: 5                  # 1.0 m/s で走るので, 前後 2.5 m の障害物まで見る (3 m だと 1.5 m 先までしか無い)
+          height: 5
           resolution: 0.05
           inflation_layer:
             cost_scaling_factor: 4.0
