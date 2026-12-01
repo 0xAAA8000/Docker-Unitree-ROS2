@@ -38,7 +38,7 @@ nodes:
     obstacle_max_height: 0.35     # 地面からこの高さ未満を障害物とする (これより上は車体に当たらない)
     # LiDAR からの最小距離. 車体の点は self_box_* で除くので小さくしてよい.
     # 0.30 だと車体の前 0.17 m, 横 0.26 m 以内の障害物が見えなかった
-    obstacle_range_min: 0.08
+    obstacle_range_min: 0.20
 
   # Point-LIO (機種ごとの設定 point_lio_ros2/config/unilidar_l1.yaml に重ねる)
   point_lio:
@@ -61,8 +61,8 @@ nodes:
     # 動くときの最低スロットル (絶対値. 0 で無効)。速度指令が小さくても, 動く間はこれを下回らない。
     # 遅い指令でトルクが足りずに止まるときに設定する。キャリブレーションの結果では上書きされない。
     # 目安: 止まった状態から確実に動き出すスロットル (calibrate_drive の deadband より少し大きい値)
-    min_forward_throttle: 0.0
-    min_backward_throttle: 0.0
+    min_forward_throttle: 15.0
+    min_backward_throttle: 15.0
 
   # Nav2: 幅 0.80 m のドアを通れるように合わせている.
   #   車体 0.30 m + 余白 (footprint_padding) 0.03 m x 2 = 0.36 m. ドアの両側に 0.22 m ずつ残る.
@@ -76,16 +76,23 @@ nodes:
         general_goal_checker: # ゴール判定
           xy_goal_tolerance: 0.20  # 距離
         FollowPath:
-          desired_linear_vel: 0.3                   # ドアを通るのでゆっくり
-          lookahead_dist: 0.6                       # 小さい車体なので近くを見る (最小旋回半径 約 0.75 m)
-          min_lookahead_dist: 0.4
-          max_lookahead_dist: 1.0
-          regulated_linear_scaling_min_radius: 0.9  # 既定 0.9。これより急なカーブでは減速する
+          # 最高速度 [m/s]. カーブ (最小旋回半径の 1.2 倍より急), 障害物の近く, 目的地の手前では RPP が下げる.
+          # velocity_smoother の max_velocity / min_velocity (common.yaml) もこれ以上にする.
+          # スロットルは cmd_vel_converter の max_throttle で止まるので, それで出る速度
+          # ((max_throttle - 不感帯) x ゲイン) より速くはならない
+          desired_linear_vel: 1.0
+          # 先読み距離 = 速度 x lookahead_time を min / max で挟む (1.0 m/s で 1.5 m, 遅いときは 0.8 m).
+          # 速いのに近くを見ると蛇行し, 遅いのに遠くを見ると角を内側に切る
+          use_velocity_scaled_lookahead_dist: true
+          lookahead_time: 1.5
+          lookahead_dist: 0.8
+          min_lookahead_dist: 0.8
+          max_lookahead_dist: 2.0
     local_costmap:
       local_costmap:
         ros__parameters:
-          width: 3
-          height: 3
+          width: 5                  # 1.0 m/s で走るので, 前後 2.5 m の障害物まで見る (3 m だと 1.5 m 先までしか無い)
+          height: 5
           resolution: 0.05
           inflation_layer:
             cost_scaling_factor: 4.0
@@ -102,7 +109,3 @@ nodes:
           inflation_layer:
             cost_scaling_factor: 4.0
             inflation_radius: 0.45    # 外接円 (約 0.33 m) より大きく, ドアの中央 (縁から 0.4 m) を塞がない
-    planner_server:
-      ros__parameters:
-        GridBased:
-          minimum_turning_radius: 0.75        # wheelbase 0.26 / tan(最大舵角 20 deg) ~= 0.71

@@ -10,6 +10,7 @@
       /global_costmap/costmap, /local_costmap/costmap (Nav2 が見ている costmap. 画面で切り替える),
       /voxel_map (robot_map の 3D 地図のうち見えている範囲. 画面の 3D 表示)
 送信: navigate_to_pose アクション (robot_goal goal と同じ)
+      到着時の向きを指定しないときは, 先に compute_path_to_pose で経路が作れる向きを探す (heading.py)
 呼ぶ: costmap の障害物の消去 (画面の「障害物を消す」. 誤検知が残ったとき用)
 """
 import math
@@ -36,6 +37,7 @@ from rclpy.time import Time
 import tf2_ros
 
 from robot_goal.goal import quat_to_yaw, yaw_to_quat
+from robot_goal.heading import HeadingChooser
 from robot_goal.voxel_store import VoxelStore
 from robot_goal.web_server import encode_png, known_bounds, make_server, occupancy_to_image
 from sensor_msgs.msg import PointCloud2
@@ -81,6 +83,7 @@ class WebGoal(Node):
         self.voxels = VoxelStore(voxel_size)
 
         self.client = ActionClient(self, NavigateToPose, 'navigate_to_pose')
+        self.chooser = HeadingChooser(self, self.frame, p('planner_id', 'GridBased').value)
         self.clear_clients = [
             self.create_client(ClearEntireCostmap, name) for name in p(
                 'clear_costmap_services',
@@ -244,11 +247,46 @@ class WebGoal(Node):
             return self.voxels.payload(since)
 
     def send_goal(self, x, y, yaw):
+        """yaw [rad] が None なら, 経路が作れる向きを探してから送る (別のスレッドで. 待たない)."""
         if not self.client.server_is_ready():
             return False, 'Nav2 (navigate_to_pose) が見つからない'
-        if yaw is None:
+        with self.lock:
+            self.goal_seq += 1
+            seq = self.goal_seq
+            pose = self.pose
+            if yaw is None:
+                # 走行中のゴールの handle は残す (探している間に「取り消し」を押されたら止めるため)
+                self.goal = {'status': 'choosing', 'x': round(x, 3), 'y': round(y, 3), 'yaw': None}
+        if yaw is not None:
+            self._send(seq, x, y, yaw)
+            return True, '送信した'
+        if not self.chooser.ready():
+            # 経路計画を単独で呼べないときは, 今の位置からゴールを見た向きにする
+            yaw = math.atan2(y - pose[1], x - pose[0]) if pose else 0.0
+            self.get_logger().warn('compute_path_to_pose が見つからないので, ゴールを見た向きにする')
+            self._send(seq, x, y, yaw)
+            return True, '送信した'
+        threading.Thread(target=self._choose_and_send, args=(seq, x, y, pose), daemon=True).start()
+        return True, '経路が作れる向きを探しています'
+
+    def _choose_and_send(self, seq, x, y, pose):
+        def stale():
             with self.lock:
-                yaw = self.pose[2] if self.pose else 0.0
+                return seq != self.goal_seq
+        self.get_logger().info(f'ゴール x={x:.2f} y={y:.2f}: 経路が作れる向きを探す')
+        yaw, length = self.chooser.choose(x, y, pose, should_stop=stale,
+                                          log=lambda m: self.get_logger().info('  ' + m))
+        if stale():
+            return
+        if yaw is None:
+            self._set_goal(seq, status='nopath',
+                           message='どの向きでも経路が作れない (目的地が障害物に近すぎるか, 曲がりきれない)')
+            self.get_logger().warn('どの向きでも経路が作れなかった')
+            return
+        self.get_logger().info(f'向き {math.degrees(yaw):.0f}deg を選んだ (経路 {length:.1f} m)')
+        self._send(seq, x, y, yaw)
+
+    def _send(self, seq, x, y, yaw):
         goal = NavigateToPose.Goal()
         goal.pose = PoseStamped()
         goal.pose.header.frame_id = self.frame
@@ -258,8 +296,8 @@ class WebGoal(Node):
         q = goal.pose.pose.orientation
         q.x, q.y, q.z, q.w = yaw_to_quat(yaw)
         with self.lock:
-            self.goal_seq += 1
-            seq = self.goal_seq
+            if seq != self.goal_seq:
+                return
             self.goal = {'status': 'sending', 'x': round(x, 3), 'y': round(y, 3),
                          'yaw': round(yaw, 4)}
             self.goal_handle = None
@@ -267,7 +305,6 @@ class WebGoal(Node):
         future = self.client.send_goal_async(
             goal, feedback_callback=lambda m: self.on_feedback(seq, m))
         future.add_done_callback(lambda f: self.on_accepted(seq, f))
-        return True, '送信した'
 
     def clear_costmaps(self):
         """costmap の障害物をすべて消す. 今見えている障害物は次の点群ですぐ付き直る."""
@@ -282,10 +319,15 @@ class WebGoal(Node):
     def cancel(self):
         with self.lock:
             handle = self.goal_handle
-            if handle is None and self.goal.get('status') == 'sending':
+            choosing = self.goal.get('status') == 'choosing'
+            if choosing:
+                self.goal_seq += 1                    # 向きを探すのをやめる (送らない)
+                self.goal = dict(self.goal, status='canceled')
+                self.goal_handle = None
+            elif handle is None and self.goal.get('status') == 'sending':
                 return False, 'まだ受け付け待ち. 少し待ってからもう一度'
         if handle is None:
-            return False, '走行中のゴールは無い'
+            return (True, '取り消した') if choosing else (False, '走行中のゴールは無い')
         handle.cancel_goal_async()
         self.get_logger().info('ゴールを取り消す')
         return True, '取り消しを送った'

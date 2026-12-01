@@ -199,7 +199,7 @@ button.on { background: var(--accent); color: var(--accent-fg); border-color: va
       ctx.stroke();
     }
     const g = st && st.goal;
-    if (g && (g.status === 'active' || g.status === 'sending')) marker(g.x, g.y, g.yaw, css('--goal'));
+    if (g && ['active', 'sending', 'choosing'].includes(g.status)) marker(g.x, g.y, g.yaw, css('--goal'));
     if (cand) marker(cand.x, cand.y, cand.yaw, css('--cand'));
     if (st && st.pose) {
       const p = st.pose, [sx, sy] = toScreen(p.x, p.y), r = Math.max(10, 0.3 * view.s);
@@ -224,8 +224,9 @@ button.on { background: var(--accent); color: var(--accent-fg); border-color: va
 
   // ---------- 表示の更新 ----------
   const GOAL_TEXT = {
-    idle: '目的地なし', sending: '送信中…', active: '走行中', succeeded: '到着',
+    idle: '目的地なし', choosing: '向きを探しています…', sending: '送信中…', active: '走行中', succeeded: '到着',
     aborted: '失敗 (Nav2 が中止)', canceled: '取り消し', rejected: '受け付けられなかった',
+    nopath: '経路が作れない',
   };
 
   function updateStatus(ok) {
@@ -252,7 +253,7 @@ button.on { background: var(--accent); color: var(--accent-fg); border-color: va
         : '1 本指で回転、2 本指で拡大・移動 (目的地は 2D の表示で置く)')
       : !gridMeta(viewName) ? (viewName === 'map' ? '地図を待っています (robot_map は起動している?)'
         : 'costmap を待っています (Nav2 は起動している?)')
-      : cand ? '印からドラッグすると到着時の向きを指定できます' : '';
+      : cand ? '印からドラッグすると到着時の向きを指定できます (指定しなければ経路が作れる向きを選びます)' : '';
     $('hinttext').textContent = hint;
     $('hint').hidden = !hint;
   }
@@ -314,7 +315,7 @@ button.on { background: var(--accent); color: var(--accent-fg); border-color: va
     $('send').disabled = !cand;
     $('clear').hidden = !cand;
     if (!cand) { $('candtext').textContent = '地図をタップして目的地を置く'; return; }
-    const yaw = cand.yaw === null ? '今の向き' : `${deg(cand.yaw)}°`;
+    const yaw = cand.yaw === null ? '自動' : `${deg(cand.yaw)}°`;
     $('candtext').textContent = `目的地 x ${cand.x.toFixed(2)}  y ${cand.y.toFixed(2)}  向き ${yaw}`;
   }
 
@@ -465,7 +466,7 @@ button.on { background: var(--accent); color: var(--accent-fg); border-color: va
     T.plan.geometry.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
     T.plan.geometry.computeBoundingSphere();
     const g = st.goal;
-    T.goal.visible = !!(g && (g.status === 'active' || g.status === 'sending'));
+    T.goal.visible = !!(g && ['active', 'sending', 'choosing'].includes(g.status));
     if (T.goal.visible) T.goal.position.set(g.x, g.y, gz);
     followRobot3d(false);
     if (st.voxels && st.voxels.version !== voxVer) loadVoxels();

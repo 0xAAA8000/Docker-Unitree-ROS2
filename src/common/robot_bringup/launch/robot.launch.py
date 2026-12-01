@@ -87,7 +87,11 @@ def _rest(context):
             period=float(cfg.node('bringup').get('nav_delay', 5.0)),
             actions=[IncludeLaunchDescription(
                 _launch('robot_navigation', 'navigation.launch.py'),
-                launch_arguments={'robot': robot}.items(),
+                launch_arguments={
+                    'robot': robot,
+                    # 舵角の上限から経路計画の最小旋回半径を決める (cmd_vel_converter と同じ結果を使う)
+                    'calibration_file': LaunchConfiguration('calibration_file').perform(context),
+                }.items(),
             )],
         ))
     if flag(context, 'operation'):
@@ -145,7 +149,7 @@ def generate_launch_description():
         DeclareLaunchArgument('dry_run', default_value='false',
                               description='true なら Arduino に送らずログに出すだけ'),
         DeclareLaunchArgument('calibration_file', default_value='',
-                              description='calibrate_drive の summary.yaml (空ならロボットの設定の仮の値)'),
+                              description='calibrate_drive の summary.yaml (Arduino 変換と Nav2 の最小旋回半径に使う. 空ならロボットの設定の仮の値)'),
         DeclareLaunchArgument('map_pcd', default_value='',
                               description='2D 地図の作成を始める前に読み込む保存済み地図 (.pcd)'),
         DeclareLaunchArgument('map_save', default_value='',

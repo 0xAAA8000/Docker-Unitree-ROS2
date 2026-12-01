@@ -156,6 +156,7 @@ python3 scripts/robot_usb.py check      # /dev/lidar -> /dev/ttyACM1 のよう�
 * 使うロボットは launch 引数 `robot:=<名前>`、なければ環境変数 `ROBOT_NAME`、なければ `rc_car` です。
   新しいロボットは `robots/` にファイルを足します。
 * キャリブレーションの結果 (`~/drive_calib/.../summary.yaml`) は含めません。モード選択の画面で選ぶか `calibration_file:=` で渡します。
+  渡すと `cmd_vel_converter` の変換と、Nav2 の最小旋回半径 ([下記](#lidar-から-arduino-までの仕組みと調整)) に使われます。
 * launch 引数の `lidar:=` / `lidar_port:=` / `arduino_port:=` / `web_port:=` で、その起動のときだけ設定を上書きできます。
 * LiDAR の機種ごとの Point-LIO の設定 (`point_lio_ros2/config/unilidar_<l1|l2>.yaml`) は外部パッケージの設定なので
   そのまま土台にし、`common.yaml` の `nodes.point_lio` を上に重ねます。Gazebo のモデル (URDF など) と L2 の地図作り用の
@@ -241,8 +242,8 @@ ros2 run robot_goal web --ros-args -p port:=8082 -p token:=abcd
 
 | 操作 | 内容 |
 | --- | --- |
-| 地図をタップ | 目的地の候補 (橙) を置く。向きは今の向きのまま |
-| 候補の印からドラッグ | 到着時の向きを指定する |
+| 地図をタップ | 目的地の候補 (橙) を置く。向きは「自動」(下記) |
+| 候補の印からドラッグ | 到着時の向きを指定する (指定したらその向きで止まる) |
 | 1 本指でドラッグ / 2 本指で広げる・縮める | 地図の移動 / 拡大・縮小 (移動すると「追従」が切れる) |
 | この地点へ送信 | 候補を Nav2 に送る (送るまでは走り出さない) |
 | 停止 (取消) | 走行中のゴールを取り消す |
@@ -252,6 +253,11 @@ ros2 run robot_goal web --ros-args -p port:=8082 -p token:=abcd
 | モード | モード選択の画面に戻る (モード選択から起動したときだけ出る) |
 
 上の帯に、地図・現在地の受信状況、Nav2 の接続、走行状態と残り距離が出ます。
+
+向きを指定しない (「自動」) と、送る前にいくつかの向きで Nav2 の経路計画だけを試し、経路が作れた向きで送ります
+(「向きを探しています…」と出ます)。まず「今の位置からゴールを見た向き」と「今の向き」を試して短い方を選び、
+どちらも作れなければ見た向きから ±45°、±90°、±135° の順に試します。どの向きでもだめなら「経路が作れない」と出ます。
+今の向きのままだと、後ろの方のゴールで曲がりきれずに経路が作れないことがあるためです。探している間に「停止」を押すと送りません。
 
 ### 表示の切り替え (2D の costmap と 3D 地図)
 
@@ -314,7 +320,7 @@ ros2 launch robot_bringup robot.launch.py nav:=false operation:=false   # 地図
 目的地は別のターミナルから送ります (座標は `map`、Point-LIO の起動位置が原点)。
 
 ```bash
-ros2 run robot_goal goal 3.0 1.5        # (3.0, 1.5) へ。向きは今のまま
+ros2 run robot_goal goal 3.0 1.5        # (3.0, 1.5) へ。向きは経路が作れるものを選ぶ (画面の「自動」と同じ)
 ros2 run robot_goal goal 3.0 1.5 90     # 到着時の向き [deg]
 ros2 run robot_goal goal --rel 2.0 0    # 今の位置・向きから見て前に 2 m
 ros2 run robot_goal goal                # 対話モード (h でヘルプ, c で取り消し, p で現在地)
@@ -408,6 +414,12 @@ ros2 launch robot_operation operation.launch.py calibration_file:=$HOME/drive_ca
   `min_forward_throttle` / `min_backward_throttle` に「止まった状態から確実に動き出すスロットル」を設定します。
   動く間はこの値を下回りません (キャリブレーションの結果では上書きされません。0 で無効)。
 * `/cmd_vel` が 0.5 秒途絶えるとスロットル 0 を送ります。
+* Nav2 の経路計画の最小旋回半径 (`minimum_turning_radius`) は、`ホイールベース / tan(舵角の上限) × 1.1` で決めます。
+  舵角の上限は `calibration_file` の左右の最大舵角の小さい方 (`cmd_vel_converter` が舵角を止めるのと同じ値) で、
+  渡していなければ `nodes.cmd_vel_converter.max_steer_deg` です。RPP がカーブで減速し始める半径
+  (`regulated_linear_scaling_min_radius`) はその 1.2 倍です。曲がりきれない経路を作るときは
+  `common.yaml` の `nodes.navigation.turning_radius_margin` (1.1) を大きくします。起動時のログ
+  `[navigation] 最小旋回半径 ...` か `ros2 run robot_config show --calibration <summary.yaml>` で値を確かめられます。
 * LiDAR と Arduino のポートは固定の名前 (`/dev/lidar`、`/dev/arduino`) を使います ([USB 機器に固定の名前を付ける](#usb-機器に固定の名前を付ける))。
 
 ### 決めた秒数だけ前進して点群を記録する (`drive_forward`)

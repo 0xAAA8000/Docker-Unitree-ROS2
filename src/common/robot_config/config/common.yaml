@@ -138,6 +138,11 @@ nodes:
   navigation:
     publish_base_tf: false        # aft_mapped -> base_link の静的 TF を出すか (実機は lidar_bridge の launch が出す)
     autostart: true
+    # Nav2 の経路計画の最小旋回半径 = ホイールベース / tan(舵角の上限) x この値.
+    # 舵角の上限はキャリブレーションの結果 (目的地設定の自走で使うもの), 無ければ nodes.cmd_vel_converter.max_steer_deg.
+    # 1.0 だと舵をいっぱいに切り続ける経路になり, 舵を切り終えるまでの遅れや滑りで曲がりきれない.
+    # 同じ値から RPP の regulated_linear_scaling_min_radius (これより急なカーブで減速) も 1.2 倍で決める
+    turning_radius_margin: 1.1
 
   # モード選択の画面 (robot_launcher launcher)
   launcher:
@@ -288,6 +293,17 @@ nodes:
           angle_quantization_bins: 72
           reverse_penalty: 10.0           # 後進のペナルティ
           cost_penalty: 3.0               # 既定 2.0。インフレーション内を通るコストを重くし、障害物から離れた経路を選ばせる
+    # Nav2 の velocity_smoother (コントローラの速度指令の上限と加速度を制限して /cmd_vel に出す).
+    # 既定は 0.5 m/s なので, それより速く走らせるときはここを上げる (desired_linear_vel 以上).
+    # 後退も同じ上限にする. 前と後ろで上限が違うと, 速度だけが削られ角速度が残って急に曲がってしまう
+    velocity_smoother:
+      ros__parameters:
+        use_sim_time: true
+        max_velocity: [1.0, 0.0, 2.5]     # [前後 m/s, 横, 回転 rad/s]
+        min_velocity: [-1.0, 0.0, -2.5]
+        max_accel: [1.5, 0.0, 3.2]        # [m/s^2]. 既定 2.5. 急に加速して滑らないように少し下げる
+        max_decel: [-2.5, 0.0, -3.2]
+        scale_velocities: true            # 加速度で削るとき前後と回転を同じ割合で削る (曲がり具合を保つ)
     behavior_server: #  [behavior_server]: Initial robot pose is not available.への対処
       ros__parameters:
         use_sim_time: true

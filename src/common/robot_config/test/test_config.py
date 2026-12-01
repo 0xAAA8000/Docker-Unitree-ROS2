@@ -42,3 +42,24 @@ def test_shared_values_are_the_same():
     assert calib['wheelbase'] == cfg.node('cmd_vel_converter')['wheelbase']
     assert math.isclose(calib['lidar_x'], 0.25)
     assert calib['port'] == cfg.node('launcher')['mode_port']
+
+
+def test_turning_radius_from_calibration(tmp_path):
+    cfg = load('rc_car')
+    base = cfg.nav2_params()['planner_server']['ros__parameters']['GridBased']['minimum_turning_radius']
+    steer = cfg.node('cmd_vel_converter')['max_steer_deg']
+    margin = cfg.node('navigation')['turning_radius_margin']
+    assert math.isclose(base, round(0.26 / math.tan(math.radians(steer)) * margin, 3))
+    # キャリブレーションの舵角の上限 (左右の小さい方) が使われる
+    calib = tmp_path / 'summary.yaml'
+    calib.write_text('wheelbase: 0.26\nsteering: {left_max_deg: 14.0, right_max_deg: -12.0}\n')
+    nav2 = cfg.nav2_params(calibration_file=str(calib))
+    r = nav2['planner_server']['ros__parameters']['GridBased']['minimum_turning_radius']
+    assert math.isclose(r, round(0.26 / math.tan(math.radians(12.0)) * margin, 3))
+    assert nav2['planner_server']['ros__parameters']['GridBased']['plugin'].startswith('nav2_smac')
+    rpp = nav2['controller_server']['ros__parameters']['FollowPath']
+    assert math.isclose(rpp['regulated_linear_scaling_min_radius'], round(r * 1.2, 3))
+    # 舵角の無い結果ならロボットの設定のまま
+    calib.write_text('wheelbase: 0.26\nsteering: null\n')
+    assert cfg.nav2_params(calibration_file=str(calib))['planner_server']['ros__parameters'][
+        'GridBased']['minimum_turning_radius'] == base
