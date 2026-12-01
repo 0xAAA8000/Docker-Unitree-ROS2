@@ -61,8 +61,8 @@ nodes:
     # 動くときの最低スロットル (絶対値. 0 で無効)。速度指令が小さくても, 動く間はこれを下回らない。
     # 遅い指令でトルクが足りずに止まるときに設定する。キャリブレーションの結果では上書きされない。
     # 目安: 止まった状態から確実に動き出すスロットル (calibrate_drive の deadband より少し大きい値)
-    min_forward_throttle: 0.0
-    min_backward_throttle: 0.0
+    min_forward_throttle: 15.0
+    min_backward_throttle: 15.0
 
   # Nav2: 幅 0.80 m のドアを通れるように合わせている.
   #   車体 0.30 m + 余白 (footprint_padding) 0.03 m x 2 = 0.36 m. ドアの両側に 0.22 m ずつ残る.
