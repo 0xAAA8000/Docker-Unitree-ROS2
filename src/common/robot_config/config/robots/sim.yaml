@@ -24,6 +24,7 @@ nodes:
 
   navigation:
     publish_base_tf: true         # aft_mapped -> base_link の静的 TF (LiDAR の取付から計算) を出す
+    collision_monitor: false      # /cmd_vel を Gazebo の制御器に付け替えているので入れない
 
   nav2:
     controller_server:

@@ -14,8 +14,12 @@ Twist のフィールド
   ただし動いている間は min_forward_throttle / min_backward_throttle を下回らない
   (遅い指令でモーターのトルクが足りず止まってしまうのを防ぐ. 0 で無効)
 
+ブレーキ (brake_strength. 0 で使わない)
+  速度 0 の指令 (|v| < min_speed) を受けている間と, 指令が途絶えたときは, スロットル 0 (惰性) ではなく
+  ブレーキをかける (firmware/operator の B コマンド). 起動して最初の指令が来るまでは惰性のまま
+
 安全策
-  * cmd_timeout 秒 Twist が来なければスロットル 0 にする
+  * cmd_timeout 秒 Twist が来なければブレーキ (brake_strength が 0 ならスロットル 0) にする
   * 一定周期 (rate) で指令を送り続ける. 終了時はスロットル 0・サーボ中央を送る
 """
 import math
@@ -73,6 +77,7 @@ class CmdVelConverter(Node):
         self.backward_deadband = p('backward_deadband', -12.0).value
         self.max_throttle = p('max_throttle', 50.0).value          # 安全のための上限
         self.min_speed = p('min_speed', 0.02).value                # これ未満の速度指令は停止
+        self.brake_strength = p('brake_strength', 0.0).value       # 停止の指令でかけるブレーキ (0-100. 0 で惰性)
         # 動くときの最低スロットル (絶対値. 0 で無効). キャリブレーションでは上書きされない
         self.min_forward_throttle = abs(p('min_forward_throttle', 0.0).value)
         self.min_backward_throttle = abs(p('min_backward_throttle', 0.0).value)
@@ -88,12 +93,15 @@ class CmdVelConverter(Node):
             f'max_steer={self.max_steer_deg:.1f}deg '
             f'fwd={self.forward_gain:.4f}/{self.forward_deadband:.1f} '
             f'bwd={self.backward_gain:.4f}/{self.backward_deadband:.1f} '
-            f'min_throttle fwd={self.min_forward_throttle:.0f} bwd={self.min_backward_throttle:.0f}')
+            f'min_throttle fwd={self.min_forward_throttle:.0f} bwd={self.min_backward_throttle:.0f} '
+            f'brake={self.brake_strength:.0f}')
 
         self.arduino = None
         if not self.dry_run:
             self.arduino = Arduino(self.port, self.baud, round(self.servo_center),
                                    log=self.get_logger().warn)
+        if self.arduino and self.brake_strength > 0 and not self.arduino.can_brake:
+            self.get_logger().warn('Arduino がブレーキに対応していないので, 停止はスロットル 0 (惰性) になる')
         self.servo = self.servo_center
         self.throttle = 0
         self.last_cmd_time = None
@@ -133,8 +141,9 @@ class CmdVelConverter(Node):
         self.last_cmd_time = self.get_clock().now()
 
     def on_timer(self):
+        brake = 0
         if self.last_cmd_time is None:
-            servo, throttle = self.servo_center, 0
+            servo, throttle = self.servo_center, 0      # 最初の指令が来るまでは惰性
         else:
             age = (self.get_clock().now() - self.last_cmd_time).nanoseconds * 1e-9
             if age > self.cmd_timeout:
@@ -142,11 +151,13 @@ class CmdVelConverter(Node):
                     self.get_logger().warn(f'{self.topic} が {age:.1f}s 途絶えたので停止します')
                 self.throttle = 0
             servo, throttle = self.servo, self.throttle
+            if throttle == 0:
+                brake = self.brake_strength      # 速度 0 の指令か途絶えたとき
         servo = max(SERVO_MIN, min(SERVO_MAX, servo))
         if self.arduino:
-            self.arduino.send(servo, throttle)
+            self.arduino.send(servo, throttle, brake)
         else:
-            self.get_logger().info(f'servo={servo:.0f} throttle={throttle}',
+            self.get_logger().info(f'servo={servo:.0f} throttle={throttle} brake={brake:.0f}',
                                    throttle_duration_sec=0.5)
 
     def shutdown(self):

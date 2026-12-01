@@ -63,6 +63,9 @@ nodes:
     # 目安: 止まった状態から確実に動き出すスロットル (calibrate_drive の deadband より少し大きい値)
     min_forward_throttle: 15.0
     min_backward_throttle: 15.0
+    # 速度 0 の指令 (と指令が途絶えたとき) にかけるブレーキの強さ (0-100. 0 で今までどおりスロットル 0 = 惰性).
+    # Arduino に firmware/operator の新しい版 (B コマンド) を書き込んでおく. 古い版なら惰性のまま
+    brake_strength: 100.0
 
   # Nav2: 幅 0.80 m のドアを通れるように合わせている.
   #   車体 0.30 m + 余白 (footprint_padding) 0.03 m x 2 = 0.36 m. ドアの両側に 0.22 m ずつ残る.
@@ -72,7 +75,8 @@ nodes:
     controller_server:
       ros__parameters:
         progress_checker:
-          required_movement_radius: 0.3     # 10 秒でこれだけ動けば進んでいるとみなす
+          required_movement_radius: 0.3     # movement_time_allowance 秒でこれだけ動けば進んでいるとみなす
+          movement_time_allowance: 5.0      # 動けないと判定して回復動作 (通ってきた道を戻る) に移るまで [s]
         general_goal_checker: # ゴール判定
           xy_goal_tolerance: 0.20  # 距離
         FollowPath:
@@ -81,12 +85,14 @@ nodes:
           # スロットルは cmd_vel_converter の max_throttle で止まるので, それで出る速度
           # ((max_throttle - 不感帯) x ゲイン) より速くはならない
           desired_linear_vel: 1.0
-          # 先読み距離 = 速度 x lookahead_time を min / max で挟む (1.0 m/s で 1.5 m, 遅いときは 0.8 m).
-          # 速いのに近くを見ると蛇行し, 遅いのに遠くを見ると角を内側に切る
+          # 先読み距離 = 速度 x lookahead_time を min / max で挟む.
+          # 速いのに近くを見ると蛇行し, 遠くを見るほど曲がり角の内側を切る (角にぶつかる).
+          # 直線 (1.0 m/s) では 1.5 m 先を見て蛇行を抑え, カーブでは RPP が減速するので
+          # (最小旋回半径の 1.2 倍より急なカーブ) 先読みも縮んで角を切りにくくなる. 最小は 0.5 m
           use_velocity_scaled_lookahead_dist: true
           lookahead_time: 1.5
-          lookahead_dist: 0.8
-          min_lookahead_dist: 0.8
+          lookahead_dist: 0.5
+          min_lookahead_dist: 0.5
           max_lookahead_dist: 2.0
     local_costmap:
       local_costmap:

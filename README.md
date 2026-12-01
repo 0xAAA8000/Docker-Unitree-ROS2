@@ -413,7 +413,24 @@ ros2 launch robot_operation operation.launch.py calibration_file:=$HOME/drive_ca
   `nodes.cmd_vel_converter` の
   `min_forward_throttle` / `min_backward_throttle` に「止まった状態から確実に動き出すスロットル」を設定します。
   動く間はこの値を下回りません (キャリブレーションの結果では上書きされません。0 で無効)。
-* `/cmd_vel` が 0.5 秒途絶えるとスロットル 0 を送ります。
+* 速度 0 の指令を受けている間と、`/cmd_vel` が 0.5 秒途絶えたときは、モーターにブレーキをかけます
+  (`nodes.cmd_vel_converter.brake_strength`。0 なら今までどおりスロットル 0 で惰性)。
+  起動して最初の指令が来るまでは惰性のままです。ブレーキには Arduino に新しい `firmware/operator` を
+  書き込む必要があります (古い版なら惰性のまま。起動時にログで警告します)。ブレーキのかけ方 (BRK ピンか、
+  INA / INB を L にして PWM か) はモータードライバで違うので、`operator.ino` の `BRAKE_WITH_BRK_PIN` で選び、
+  `operator_cmd.py` で `85 30` で走らせて `85 B100` と `85 0` の止まり方を比べて確かめます。
+* 障害物に近づくと、Nav2 の衝突監視 (`collision_monitor`) が速度を落とします。障害物の点 (`/lidar_obstacles`) を
+  直接見て、今の速度と曲がり具合のまま進んだら 2.0 秒以内に車体がぶつかるとき、ぶつかるまでの時間が 2.0 秒になるまで
+  速度を下げます (1.0 m/s なら約 2 m 手前から)。早く減速させるなら `common.yaml` の
+  `nodes.collision_monitor.approach.time_before_collision` を大きくします。Nav2 の速度指令は
+  `velocity_smoother` → `/cmd_vel_raw` → `collision_monitor` → `/cmd_vel` の順に通ります
+  (`nodes.navigation.collision_monitor: false` で外せます)。
+* 動けなくなった (5 秒で 0.3 m 進まない) ときの回復動作は、失敗するたびに
+  「通ってきた道を 1.0 m 戻る」→「costmap の障害物を消す」→「3 秒待つ」の順です。
+  後退は Nav2 標準のまっすぐ下がる後退ではなく、`robot_navigation` の `backtrack` が、走りながら記録した通り道
+  (最近 20 m) を逆にたどります。後ろが見えていなくても、前進で通った場所なので車体が通れます。
+  速度は後退の最低スロットル (`min_backward_throttle`) で動くように小さい値 (0.05 m/s) を出します
+  (最低スロットルが 0 なら 0.3 m/s)。記録が 0.3 m 未満なら戻らずに次の回復へ進みます。
 * Nav2 の経路計画の最小旋回半径 (`minimum_turning_radius`) は、`ホイールベース / tan(舵角の上限) × 1.1` で決めます。
   舵角の上限は `calibration_file` の左右の最大舵角の小さい方 (`cmd_vel_converter` が舵角を止めるのと同じ値) で、
   渡していなければ `nodes.cmd_vel_converter.max_steer_deg` です。RPP がカーブで減速し始める半径

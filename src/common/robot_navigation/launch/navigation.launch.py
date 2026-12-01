@@ -8,12 +8,15 @@
     中身は `ros2 run robot_config show nav2 --robot <robot>` でも見られる
   * use_sim_time, /cmd_vel の行き先 (cmd_vel_topic), aft_mapped -> base_link の静的 TF を出すか
     (navigation.publish_base_tf) もロボットの設定から決まる
+  * navigation.collision_monitor が true なら Nav2 の衝突監視を足す. velocity_smoother の出力を /cmd_vel_raw に
+    付け替え, collision_monitor がそれを受けて (障害物が近ければ速度を落として) /cmd_vel に出す
+  * navigation.backtrack が true なら, 通ってきた道を戻る後退 (backtrack. BT の回復動作から呼ぶ) を起動する
   * calibration_file (calibrate_drive の summary.yaml) を渡すと, その舵角の上限とホイールベースから
     経路計画の最小旋回半径を決める (cmd_vel_converter が舵角を止めるところと同じ). 空ならロボットの設定の舵角の上限
 """
 import os
 
-from ament_index_python.packages import get_package_share_directory
+from ament_index_python.packages import PackageNotFoundError, get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, GroupAction, IncludeLaunchDescription, OpaqueFunction
 from launch.launch_description_sources import PythonLaunchDescriptionSource
@@ -56,7 +59,54 @@ def _setup(context):
             parameters=[{'use_sim_time': nav.get('use_sim_time', False)}],
         ))
 
+    if nav.get('backtrack', True):
+        backtrack = cfg.node('backtrack')
+        if turning:
+            backtrack['max_curvature'] = round(1.0 / turning['radius'], 4)   # キャリブレーションの舵角の上限
+        min_bwd = cfg.node('cmd_vel_converter').get('min_backward_throttle', 0.0)
+        print(f"[navigation] 通ってきた道を戻る後退: {backtrack['speed']:g} m/s "
+              + (f'(後退の最低スロットル {min_bwd:g} で動く)' if min_bwd else
+                 '(後退の最低スロットルが 0 なので fallback_speed)'))
+        actions.append(Node(
+            package='robot_navigation',
+            executable='backtrack',
+            name='backtrack',
+            output='screen',
+            parameters=[backtrack],
+        ))
+
+    monitor = bool(nav.get('collision_monitor'))
+    if monitor:
+        try:
+            get_package_share_directory('nav2_collision_monitor')
+        except PackageNotFoundError:
+            print('[navigation] nav2_collision_monitor が入っていないので衝突監視なしで起動する '
+                  '(sudo apt install ros-humble-nav2-collision-monitor)')
+            monitor = False
+    if monitor:
+        cm = cfg.node('collision_monitor')
+        actions.append(Node(
+            package='nav2_collision_monitor',
+            executable='collision_monitor',
+            name='collision_monitor',
+            output='screen',
+            parameters=[cm],
+        ))
+        actions.append(Node(
+            package='nav2_lifecycle_manager',
+            executable='lifecycle_manager',
+            name='lifecycle_manager_collision_monitor',
+            output='screen',
+            parameters=[{'use_sim_time': nav.get('use_sim_time', False),
+                         'autostart': True,
+                         'node_names': ['collision_monitor']}],
+        ))
+
     group = []
+    if monitor:
+        # velocity_smoother の出力 (cmd_vel_smoothed -> cmd_vel) を collision_monitor の入力に付け替える.
+        # SetRemap は Nav2 の launch の付け替えより先に効く
+        group.append(SetRemap(src='/cmd_vel_smoothed', dst=cm['cmd_vel_in_topic']))
     # /cmd_vel の付け替え. 実機 (cmd_vel_topic == /cmd_vel) では付け替えない。/cmd_vel -> /cmd_vel の付け替えは
     # Nav2 自身の付け替え (cmd_vel -> cmd_vel_nav) より優先されるため, velocity_smoother が
     # /cmd_vel を読んで /cmd_vel に書くループになり, 動き出さない・止まらない原因になる

@@ -219,9 +219,27 @@ class Config:
                 'cmd_vel_topic': cmd_vel,
             },
             'filter_invalid_points': dict(sim_time, **self._lidar_frame_box()),
+            'collision_monitor': {'use_sim_time': self.sim},
+            'backtrack': self._backtrack_derived(),
             'nav2': self._nav2_derived(footprint, self.turning(calibration_file)),
         }
         return d
+
+    def _backtrack_derived(self):
+        """後退の速度と曲がり具合の上限. 速度は後退の最低スロットルで動かすので小さく,
+        最低スロットルが 0 なら (小さい速度では動かないので) fallback_speed."""
+        raw = self._raw('backtrack')
+        out = {'use_sim_time': self.sim}
+        if not float(self._raw('cmd_vel_converter').get('min_backward_throttle', 0.0) or 0.0):
+            out['speed'] = float(raw.get('fallback_speed', 0.3))
+        turning = self.turning()
+        if turning:
+            out['max_curvature'] = round(1.0 / turning['radius'], 4)
+        cmd_vel = self.robot.get('cmd_vel_topic', '/cmd_vel')
+        if cmd_vel != '/cmd_vel':
+            # sim: Nav2 の /cmd_vel を Gazebo の制御器に付け替えていて velocity_smoother を通らないので, 直接出す
+            out['cmd_vel_topic'] = cmd_vel
+        return out
 
     def _lidar_frame_box(self):
         """自車体の箱を LiDAR 座標に直したもの (LiDAR が傾いていないときだけ正しい. sim 用)."""

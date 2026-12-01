@@ -1,6 +1,11 @@
 <!--
   経路は「ゴールが変わった」か「経路上に障害物が入った」ときだけ再計画する。
   アッカーマン車向けに Spin を外したリカバリ。
+  回復動作は 失敗するたびに 通ってきた道を戻る -> 障害物の消去 -> 待つ の順に 1 つずつ。
+  後退は Nav2 の BackUp (まっすぐ下がる. 後ろの見えていない場所に入る) ではなく,
+  robot_navigation の backtrack (記録した通り道を逆にたどる) を BackUp と同じ形で呼ぶ。
+  速度は backtrack の設定 (後退の最低スロットル) で, ここの backup_speed は使わない。
+  記録が無いとき (走り出してすぐ) は失敗して次の回復へ進む。
 -->
 <root main_tree_to_execute="MainTree">
   <BehaviorTree ID="MainTree">
@@ -30,11 +35,11 @@
       <ReactiveFallback name="RecoveryFallback">
         <GoalUpdated/>
         <RoundRobin name="RecoveryActions">
+          <BackUp name="Backtrack" server_name="backtrack" backup_dist="1.0" backup_speed="0.05" time_allowance="15"/>
           <Sequence name="ClearingActions">
             <ClearEntireCostmap name="ClearLocalCostmap-Subtree" service_name="local_costmap/clear_entirely_local_costmap"/>
             <ClearEntireCostmap name="ClearGlobalCostmap-Subtree" service_name="global_costmap/clear_entirely_global_costmap"/>
           </Sequence>
-          <BackUp backup_dist="0.5" backup_speed="0.1"/>
           <Wait wait_duration="3"/>
         </RoundRobin>
       </ReactiveFallback>

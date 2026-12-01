@@ -143,6 +143,49 @@ nodes:
     # 1.0 だと舵をいっぱいに切り続ける経路になり, 舵を切り終えるまでの遅れや滑りで曲がりきれない.
     # 同じ値から RPP の regulated_linear_scaling_min_radius (これより急なカーブで減速) も 1.2 倍で決める
     turning_radius_margin: 1.1
+    # Nav2 の衝突監視 (collision_monitor) と, 通ってきた道を戻る後退 (backtrack) を起動するか.
+    # 衝突監視を入れると Nav2 の速度指令は velocity_smoother -> /cmd_vel_raw -> collision_monitor -> /cmd_vel
+    collision_monitor: true
+    backtrack: true
+
+  # 衝突監視 (nav2_collision_monitor). 障害物の点群を直接見て, 今の速度と曲がり具合のまま進んだら
+  # time_before_collision 秒以内に車体がぶつかるなら, ぶつかるまでの時間がその秒数になるまで速度を落とす
+  # (1.0 m/s なら約 2 m 手前から減速が始まる). コストマップを待たないので反応が速い
+  collision_monitor:
+    base_frame_id: base_link
+    odom_frame_id: map                # 点群の時刻と今の時刻のずれを, この座標系で補正する
+    cmd_vel_in_topic: /cmd_vel_raw    # velocity_smoother の出力 (navigation.launch.py が付け替える)
+    cmd_vel_out_topic: /cmd_vel
+    transform_tolerance: 0.5
+    source_timeout: 0.5               # これより古い点群は使わない
+    stop_pub_timeout: 2.0
+    polygons: [approach]
+    approach:
+      type: polygon
+      action_type: approach
+      footprint_topic: /local_costmap/published_footprint   # 車体の形 (Nav2 の footprint)
+      time_before_collision: 2.0      # [s] 大きいほど早く減速を始める
+      simulation_time_step: 0.1
+      max_points: 3                   # 車体の中にこの数より多くの点が入ったら衝突とみなす
+      visualize: false
+    observation_sources: [obstacles]
+    obstacles:
+      type: pointcloud
+      topic: /lidar_obstacles         # obstacle_detector の障害物の点 (自車体と床は除いてある)
+      min_height: -10.0               # 高さは obstacle_detector が判定済みなので, ここでは切らない
+      max_height: 10.0
+
+  # 通ってきた道を逆にたどる後退 (robot_navigation backtrack). BT の回復動作から呼ぶ
+  backtrack:
+    trail_step: 0.1                   # [m] この間隔で位置を記録する
+    trail_length: 20.0                # [m] 最近この長さだけ覚える
+    lookahead: 0.5                    # [m] 記録の上のこの距離後ろの点に向かって曲がる
+    # 後退の速度 [m/s]. 小さくして cmd_vel_converter の後退の最低スロットル (min_backward_throttle) で動かす.
+    # min_backward_throttle が 0 のロボットでは fallback_speed を使う (robot_config が選ぶ)
+    speed: 0.05
+    fallback_speed: 0.3
+    min_dist: 0.3                     # 記録がこれより短ければ戻らない
+    cmd_vel_topic: /cmd_vel_nav       # Nav2 のコントローラと同じ出口 (velocity_smoother へ)
 
   # モード選択の画面 (robot_launcher launcher)
   launcher:

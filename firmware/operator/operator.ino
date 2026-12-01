@@ -29,6 +29,15 @@ const uint8_t CTRL_MODE_PIN = 5;
 const int THROTTLE_LIMIT_MIN = -100;
 const int THROTTLE_LIMIT_MAX = 100;
 
+// === Brake settings ===
+// コマンド "<サーボ角> B<強さ 0-100>" でモーターにブレーキをかける (例 "85 B100").
+// 次に前進・後退のスロットルを受けたら外す. 強さは 0 で惰性 (今までの停止と同じ).
+// ブレーキのかけ方はモータードライバによって違うので, どちらかを選ぶ:
+//   true : BRK ピンを H にする (INA / INB は L, PWM は 0)
+//   false: INA / INB を両方 L にして PWM を出す (モーターの両端を GND につなぐドライバ用. PWM が強さ)
+// 試し方: operator_cmd.py で "85 30" で走らせ, "85 B100" と "85 0" で止まり方を比べる
+const bool BRAKE_WITH_BRK_PIN = true;
+
 
 Servo servo;
 String line;
@@ -50,8 +59,35 @@ void handle(int v) {
 
 // 向き: 1 = 前進, -1 = 後退, 0 = 停止. 向きを変えるときだけ, 先に速さを 0 にしてから切り替える
 int direction = 0;
+bool braking = false;
+
+void releaseBrake(){
+    if (braking) {
+        analogWrite(CTRL_PWM_PIN, 0);
+        digitalWrite(CTRL_BRK_PIN, LOW);
+        braking = false;
+    }
+}
+
+void brake(int strength){   // 0-100
+    analogWrite(CTRL_PWM_PIN, 0);
+    digitalWrite(CTRL_INA_PIN, LOW);
+    digitalWrite(CTRL_INB_PIN, LOW);
+    direction = 0;
+    if (strength <= 0) {
+        releaseBrake();
+        return;
+    }
+    if (BRAKE_WITH_BRK_PIN) {
+        digitalWrite(CTRL_BRK_PIN, HIGH);
+    } else {
+        analogWrite(CTRL_PWM_PIN, map(strength, 0, 100, 0, 255));
+    }
+    braking = true;
+}
 
 void drive(int dir, int duty){
+    releaseBrake();
     if (dir != direction) {
         analogWrite(CTRL_PWM_PIN, 0);
         digitalWrite(CTRL_INA_PIN, dir < 0 ? HIGH : LOW);
@@ -91,10 +127,9 @@ void controller(String cmd){
     cmd.trim();
     if (cmd.length() == 0) return;
 
-    int cmds[2] = {0};
-
     for (unsigned int i = 0; i < cmd.length(); i++){
-        if (!isDigit(cmd[i]) and (cmd[i] != ' ') and (cmd[i] != '-')){ // '-' は後退
+        // '-' は後退, 'B' はブレーキ
+        if (!isDigit(cmd[i]) and (cmd[i] != ' ') and (cmd[i] != '-') and (cmd[i] != 'B')){
             Serial.println("[ ERR ][ CONTROLLER ] Command must integer.");
             Serial.println(cmd);
             return;
@@ -111,10 +146,22 @@ void controller(String cmd){
     }
     if (has_split){
         long steering_cmd = cmd.substring(0, split_idx).toInt();
-        long throttle_cmd = cmd.substring(split_idx).toInt();
+        String second = cmd.substring(split_idx + 1);
 
         handle(steering_cmd);
-        accel(throttle_cmd);
+        if (second.startsWith("B")) {
+            long strength = second.substring(1).toInt();
+            if (strength < 0 || strength > 100) {
+                Serial.println("[ ERR ][ BRAKE ] strength out of range (0-100).");
+                brake(100);
+            } else {
+                brake(strength);
+                Serial.print("[ INFO ][ BRAKE ] OK ");
+                Serial.println(strength);
+            }
+        } else {
+            accel(second.toInt());
+        }
     } else {
         Serial.println("[ ERR ][ CONTROLLER ] Invalid Command.");
     }
@@ -142,7 +189,8 @@ void setup() {
   digitalWrite(CTRL_PSB_PIN, HIGH);
   digitalWrite(CTRL_MODE_PIN, LOW);
   
-  Serial.println("[ READY ] Operator start.");
+  // "brake" は B コマンドが使える印 (robot_operation の arduino.py がこれを見て使うか決める)
+  Serial.println("[ READY ] Operator start. brake");
 }
 
 void loop() {
