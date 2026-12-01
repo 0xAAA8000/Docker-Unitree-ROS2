@@ -108,7 +108,7 @@ nodes:
         ros__parameters:
           resolution: 0.05
           track_unknown_space: true     # LiDAR の光線が通っていない場所 (壁の裏など) を「未知」にする.
-                                        # 経路計画は未知を一番重いコストで扱う (common.yaml の planner_server の説明)
+                                        # 経路計画は未知を通らない (common.yaml の planner_server の allow_unknown)
           footprint_padding: 0.03   # 経路計画時だけ車体を 3 cm 大きく見る. 0.15 だと幅 0.60 m になりドアをほぼ通れない
           width: 30                 # 0.05 m のセルで 600 x 600. 広げると経路計画が遅くなる
           height: 30

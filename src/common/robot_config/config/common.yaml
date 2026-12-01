@@ -327,9 +327,13 @@ nodes:
         GridBased:
           plugin: "nav2_smac_planner/SmacPlannerHybrid"
           motion_model_for_search: "REEDS_SHEPP"    # 前進のみ # 2026/10/05: "DUBIN"->"REEDS_SHEPP": RPPで後進を許可してるので、それに合わせる
-          allow_unknown: true           # 未知も通れるが, 重さ 255 (障害物のすぐ横と同じ) として扱う.
-                                        # cost_penalty 3.0 では未知を 1 m 進むのが空きの約 4 m 分のコストになり,
-                                        # 壁の裏など見ていない場所は, ほかに道が無いときだけ通る
+          # 未知 (global costmap で LiDAR の光線が一度も通っていない場所. 壁の裏など) は通らない.
+          # true だと, ほかに道が無いときに壁の裏を通る経路を作り, 行ってみたら通れなかった.
+          # 車体の下は obstacle_layer の footprint_clearing_enabled (既定 true) が空きにするので, 走り出せる.
+          # 後退も見たことのある場所にしか入らない (後ろは LiDAR から見えにくい).
+          # 目的地が未知の場所なら経路が作れない (まず近くまで行って見せる).
+          # sim は global costmap の track_unknown_space が false (未知も空き) なので影響しない
+          allow_unknown: false
           max_planning_time: 15.0       # 既定 5.0
           downsample_costmap: false     # true にしない（Humble + rolling_window では原点がずれる）
           downsampling_factor: 2        # 0.1 m → 0.2 m 相当で探索

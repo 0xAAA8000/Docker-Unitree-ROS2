@@ -383,7 +383,9 @@ ros2 launch robot_operation operation.launch.py calibration_file:=$HOME/drive_ca
   `robot.lidar.mount` と `robot.body` で設定します。障害物の高さ判定は、この取付姿勢で
   base_link 座標に直してから行います (配信する点の座標は LiDAR 座標のまま)。
 * 経路計画用の costmap (global) は、LiDAR の光線が通っていない場所 (壁の裏など) を「未知」として扱い、
-  経路計画はそこを一番重いコストで扱います (通れなくはないが、見えている道の約 4 倍のコスト)。
+  経路計画はそこを通りません (Smac の `allow_unknown: false`)。前進でも後退でも、一度見たことのある場所だけを通ります。
+  車体の下は costmap が空きにするので走り出せます。目的地が未知の場所だと経路が作れないので、近くまで行って見せてから送ります。
+  global costmap は車両を中心に 30 m 四方だけを覚えるので、そこから出た場所は忘れて未知に戻ります。
   経路追従用 (local) は、未知を衝突とみなして止まらないよう、未知を空きとして扱います。
 * 止まっている間は Point-LIO に「速度 = 0」を観測として入れ (ZUPT)、IMU の加速度のずれで位置が流れるのを防ぎます。
   `stationary_detector` が、速度指令 (`/cmd_vel`) が 1 秒以上止まっていて、かつ IMU が静かなときに
