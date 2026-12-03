@@ -62,6 +62,10 @@ class Calibrator:
         self.ard = arduino
         self.out_dir = out_dir
         self.segments = []
+        self.last_stop_dist = 0.0
+        self.home = None            # 計測の基準の位置と向き (x, y, yaw). 区間ごとにここへ戻る
+        self.last_start = None      # 直前の区間の開始時のオドメトリ
+        self.last_turned = 0.0      # 直前の区間で回った角度 [rad]
 
     # ---------------- 基本動作 ----------------
     def wait_odom(self, timeout=10.0):
@@ -73,11 +77,11 @@ class Calibrator:
             time.sleep(0.05)
         raise RuntimeError('オドメトリが来ていません (Point-LIO は起動していますか?)')
 
-    def hold(self, servo, throttle, seconds):
+    def hold(self, servo, throttle, seconds, brake=0):
         """一定時間, 同じ指令を送り続ける (オドメトリ途絶で停止)."""
         end = time.time() + seconds
         while time.time() < end:
-            self.ard.send(servo, throttle)
+            self.ard.send(servo, throttle, brake=brake)
             self._check_odom_alive()
             time.sleep(1.0 / self.a.rate)
 
@@ -87,8 +91,102 @@ class Calibrator:
             self.ard.stop()
             raise RuntimeError('オドメトリが途絶えたので停止しました')
 
-    def run_segment(self, kind, servo, throttle, max_time, max_yaw_deg=None):
-        """1区間走る. 時間 / 移動距離 / 旋回角のどれかに達したら止める."""
+    # ---------------- 元の位置に戻る ----------------
+    def set_home(self):
+        s = self.wait_odom()
+        self.home = (s[1], s[2], yaw_of_body_x(*s[4:8]))
+
+    def along(self, s=None):
+        """基準の向きに沿った, 基準の位置からの距離 [m] (前が正)."""
+        s = s or self.node.latest()
+        hx, hy, hyaw = self.home
+        return (s[1] - hx) * math.cos(hyaw) + (s[2] - hy) * math.sin(hyaw)
+
+    def home_dist(self, s=None):
+        s = s or self.node.latest()
+        return math.hypot(s[1] - self.home[0], s[2] - self.home[1])
+
+    def halt(self, servo):
+        """止まる. ブレーキが使えればかけてから, 惰性で rest [s] 待つ."""
+        if self.ard.can_brake:
+            self.hold(servo, 0, 0.4, brake=self.a.brake_strength)
+        self.hold(servo, 0, self.a.rest)
+
+    def return_arc(self, servo):
+        """旋回した区間のあと, 同じサーボ角のまま後退して同じ円弧を戻る (後退でも同じ円を通る)."""
+        start, turned = self.last_start, self.last_turned
+        if start is None or self.home is None:
+            return
+        s = self.node.latest()
+        if math.hypot(s[1] - start[1], s[2] - start[2]) < self.a.home_tolerance:
+            return
+        thr = -abs(self.a.steer_throttle)
+        prev = yaw_of_body_x(*s[4:8])
+        back = 0.0
+        t0 = time.time()
+        reason = 'yaw'
+        while True:
+            self.ard.send(servo, thr)
+            self._check_odom_alive()
+            s = self.node.latest()
+            yaw = yaw_of_body_x(*s[4:8])
+            back += math.atan2(math.sin(yaw - prev), math.cos(yaw - prev))
+            prev = yaw
+            if (turned + back) * turned <= 0.0:          # 回った分を戻りきった
+                break
+            if math.hypot(s[1] - start[1], s[2] - start[2]) < self.a.home_tolerance:
+                reason = 'position'
+                break
+            if time.time() - t0 >= self.a.steer_timeout:
+                reason = 'timeout'
+                break
+            time.sleep(1.0 / self.a.rate)
+        self.halt(servo)
+        s = self.node.latest()
+        print(f'    円弧を戻った: 残り {math.degrees(turned + back):5.1f}deg '
+              f'{math.hypot(s[1] - start[1], s[2] - start[2]):4.2f}m ({reason})')
+
+    def go_home(self):
+        """ステアリング中央のまま前後に動いて, 基準の位置 (の向きに沿った距離) に戻る."""
+        if self.home is None:
+            return
+        c = self.a.center
+        self.ard.send(c, 0)
+        time.sleep(self.a.steer_wait)
+        for _ in range(4):
+            a = self.along()
+            if abs(a) < self.a.home_tolerance:
+                break
+            if abs(a) > self.a.max_distance * 2:
+                print(f'    [WARN] 基準から {a:.2f} m 離れすぎているので戻らない')
+                return
+            thr = -math.copysign(self.a.return_throttle, a)
+            t0 = time.time()
+            while True:
+                self.ard.send(c, thr)
+                self._check_odom_alive()
+                b = self.along()
+                if b * a <= 0.0 or abs(b) < self.a.home_tolerance:
+                    break
+                if time.time() - t0 >= self.a.return_timeout:
+                    print('    [WARN] 時間内に基準の位置に戻れなかった '
+                          '(--return-throttle が小さくて動かない?)')
+                    break
+                time.sleep(1.0 / self.a.rate)
+            self.halt(c)
+        print(f'    基準の位置へ戻った: 前後 {self.along():+.2f}m '
+              f'(位置のずれ {self.home_dist():.2f}m, 向きのずれ '
+              f'{math.degrees(self._yaw_error()):+.0f}deg)')
+
+    def _yaw_error(self):
+        yaw = yaw_of_body_x(*self.node.latest()[4:8])
+        return math.atan2(math.sin(yaw - self.home[2]), math.cos(yaw - self.home[2]))
+
+    # ---------------- 計測の区間 ----------------
+    def run_segment(self, kind, servo, throttle, max_time, max_yaw_deg=None,
+                    until_home=False):
+        """1区間走る. 時間 / 移動距離 / 旋回角のどれかに達したら止める.
+        until_home なら, 基準の位置を (向きに沿って) 通り越したところでも止める."""
         if self.a.pause:
             input(f'  [Enter] で開始: {kind} servo={servo} throttle={throttle} ')
         self.ard.send(self.a.center if kind == 'throttle' else servo, 0)
@@ -114,9 +212,13 @@ class Calibrator:
             if max_yaw_deg is not None and abs(math.degrees(turned)) >= max_yaw_deg:
                 reason = 'yaw'
                 break
+            if until_home and self.along(s) * throttle >= 0.0:
+                reason = 'home'
+                break
             time.sleep(1.0 / self.a.rate)
         t1 = time.time()
         self.ard.stop()
+        self.last_start, self.last_turned = start, turned
         seg = {'id': len(self.segments), 'kind': kind, 'servo': servo,
                'throttle': throttle, 't_start': f'{t0:.4f}', 't_end': f'{t1:.4f}',
                'end_reason': reason, 't_decel': '', 'brake': 0}
@@ -124,7 +226,7 @@ class Calibrator:
         print(f'  #{seg["id"]:02d} {kind:8s} servo={servo:3d} throttle={throttle:4d} '
               f'{t1 - t0:5.1f}s dist={dist:4.2f}m yaw={math.degrees(turned):6.1f}deg '
               f'({reason})')
-        self.hold(self.a.center, 0, self.a.rest)   # 完全に止まるまで待つ
+        self.halt(servo)   # 完全に止まるまで待つ
         return seg
 
     def recent_motion(self, window):
@@ -140,8 +242,9 @@ class Calibrator:
             return None                     # まだ点が足りない
         return math.hypot(last[1] - first[1], last[2] - first[2])
 
-    def run_decel(self, kind, throttle):
-        """まっすぐ加速してから, 惰性 (kind=coast) かブレーキ (brake) で止まるまでを 1 区間にする."""
+    def run_decel(self, kind, throttle, stop_before_home=None):
+        """まっすぐ加速してから, 惰性 (kind=coast) かブレーキ (brake) で止まるまでを 1 区間にする.
+        stop_before_home [m] を渡すと, 基準の位置の手前この距離で止め始める (戻りの区間)."""
         brake = self.a.brake_strength if kind == 'brake' else 0
         if self.a.pause:
             input(f'  [Enter] で開始: {kind} throttle={throttle} ')
@@ -158,6 +261,10 @@ class Calibrator:
             s = self.node.latest()
             if math.hypot(s[1] - start[1], s[2] - start[2]) >= self.a.max_distance * 0.6:
                 reason = 'distance'
+                break
+            if stop_before_home is not None and -self.along(s) * math.copysign(1, throttle) \
+                    <= stop_before_home:
+                reason = 'home'
                 break
             time.sleep(1.0 / self.a.rate)
         t_decel = time.time()
@@ -190,6 +297,7 @@ class Calibrator:
         print(f'  #{seg["id"]:02d} {kind:8s} throttle={throttle:4d} 加速 {t_decel - t0:4.1f}s '
               f'{moved:4.2f}m -> 止まるまで {t1 - 0.3 - t_decel:4.2f}s 約{stop_dist:4.2f}m ({reason})')
         self.hold(c, 0, self.a.rest)
+        self.last_stop_dist = max(stop_dist, 0.0)
         return seg
 
     # ---------------- 計測手順 ----------------
@@ -198,14 +306,18 @@ class Calibrator:
         for thr in self.a.throttles:
             self.run_segment('throttle', self.a.center, thr, self.a.run_time)
             if self.a.reverse:
-                # 同じだけ後退して元の位置に戻る (後退側の計測も兼ねる)
-                self.run_segment('throttle', self.a.center, -thr, self.a.run_time)
+                # 後退で元の位置まで戻る (後退側の計測も兼ねる)
+                self.run_segment('throttle', self.a.center, -thr, self.a.run_time * 2,
+                                 until_home=True)
+            self.go_home()
 
     def steering_sweep(self):
         print(f'\n[{self.stage("steering")}/{self.stages}] サーボ角 -> 舵角 (一定スロットルで旋回)')
         for servo in self.a.servos:
             self.run_segment('steering', servo, self.a.steer_throttle,
                              self.a.steer_timeout, max_yaw_deg=self.a.turn_angle)
+            self.return_arc(servo)
+            self.go_home()
 
     def decel_sweep(self):
         print(f'\n[{self.stage("decel")}/{self.stages}] 減速 (加速してから惰性 / ブレーキで止まる)')
@@ -219,7 +331,9 @@ class Calibrator:
             for kind in kinds:
                 self.run_decel(kind, thr)
                 if self.a.reverse:
-                    self.run_decel(kind, -thr)    # 後退で戻る (後退の減速も計測する)
+                    # 後退で戻る (後退の減速も計測する). 前進で止まるのにかかった距離だけ手前で止め始める
+                    self.run_decel(kind, -thr, stop_before_home=self.last_stop_dist)
+                self.go_home()
 
     @property
     def stages(self):
@@ -305,6 +419,13 @@ def parse_args(argv):
     g.add_argument('--odom-timeout', type=float, default=0.5,
                    help='オドメトリがこの時間来なければ非常停止 [s]')
     g.add_argument('--pause', action='store_true', help='区間ごとに Enter を待つ')
+    g = p.add_argument_group('元の位置に戻る (区間ごと)')
+    g.add_argument('--return-throttle', type=int, default=20,
+                   help='まっすぐ戻るときのスロットル (動き出す値より大きく)')
+    g.add_argument('--home-tolerance', type=float, default=0.1,
+                   help='基準の位置からこの距離以内なら戻ったとみなす [m]')
+    g.add_argument('--return-timeout', type=float, default=10.0,
+                   help='まっすぐ戻る 1 回の最大時間 [s]')
     args = p.parse_args(argv)
 
     for v in args.servos:
@@ -312,7 +433,7 @@ def parse_args(argv):
             p.error(f'--servos は {SERVO_MIN}-{SERVO_MAX} の範囲: {v}')
     if not 1 <= args.brake_strength <= 100:
         p.error(f'--brake-strength は 1-100: {args.brake_strength}')
-    for v in args.throttles + args.decel_throttles + [args.steer_throttle]:
+    for v in args.throttles + args.decel_throttles + [args.steer_throttle, args.return_throttle]:
         if not 0 < v <= THROTTLE_LIMIT:
             p.error(f'スロットルは 1-{THROTTLE_LIMIT}: {v}')
     return args
@@ -348,6 +469,7 @@ def main(argv=None):
         cal.wait_odom()
         print('Point-LIO の初期化のため, 2 秒静止します')
         cal.hold(args.center, 0, 2.0)
+        cal.set_home()
         if not args.skip_throttle:
             cal.throttle_sweep()
         if not args.skip_steering:
