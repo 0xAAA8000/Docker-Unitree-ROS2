@@ -155,6 +155,10 @@ pre { margin: 0; max-height: 300px; overflow: auto; font-size: 11px; line-height
           ['最大舵角 左 / 右', `${fmt(v.left_max, 1)}° / ${fmt(v.right_max, 1)}°`],
           ['ホイールベース', `${fmt(v.wheelbase, 3)} m`],
         ];
+        if (v.coast_decel != null || v.brake_decel != null) {
+          const ok = v.brake_effective == null ? '' : (v.brake_effective ? ' (効いている)' : ' (効いていない!)');
+          rows.push(['減速 惰性 / ブレーキ', `${fmt(v.coast_decel, 2)} / ${fmt(v.brake_decel, 2)} m/s²${ok}`]);
+        }
         for (const [k, val] of rows) {
           const tr = t.insertRow(); tr.insertCell().textContent = k; tr.insertCell().textContent = val;
         }

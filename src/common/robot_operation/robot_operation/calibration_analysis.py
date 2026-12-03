@@ -3,7 +3,13 @@
 calibrate_drive が記録した raw.csv / segments.csv から
   * スロットル(PWM) -> 速度 [m/s]
   * サーボ角 [deg]  -> 前輪の舵角 [deg]
+  * 惰性 (スロットル 0) とブレーキで止まるときの減速度 [m/s^2]
 の対応を求める。
+
+減速度の求め方
+  止める指令を出した時刻 t_decel の直前 0.5 秒の速度 v0 と, そこから止まるまでの距離 d から
+    a = v0^2 / (2 d)
+  (指令が効き始めるまでの遅れの分も d に入るので, 実際に必要な距離に近い控えめな値になる)
 
 座標系
   オドメトリは Point-LIO の camera_init -> aft_mapped (LiDAR/IMU 位置)。
@@ -25,7 +31,11 @@ import os
 import numpy as np
 
 RAW_FIELDS = ['t', 'x', 'y', 'z', 'qx', 'qy', 'qz', 'qw']
-SEGMENT_FIELDS = ['id', 'kind', 'servo', 'throttle', 't_start', 't_end', 'end_reason']
+SEGMENT_FIELDS = ['id', 'kind', 'servo', 'throttle', 't_start', 't_end', 'end_reason',
+                  't_decel', 'brake']
+DECEL_KINDS = ('coast', 'brake')
+# ブレーキの減速度が惰性のこの倍に届かなければ「効いていない」とみなす
+BRAKE_EFFECTIVE_RATIO = 1.3
 
 
 # --------------------------------------------------------------------------
@@ -141,6 +151,47 @@ def analyze_turn(samples, wheelbase, lidar_x, min_arc_deg=90.0):
     return result
 
 
+def analyze_decel(samples, t_decel, direction, pre=0.5, stop_tol=0.01):
+    """減速区間 (t_decel で止める指令を出した). samples は t_decel - pre より後.
+
+    direction: 前進 1 / 後退 -1. 速度・距離は進む向きを正にして返す.
+    """
+    t = samples[:, 0]
+    x, y = samples[:, 1], samples[:, 2]
+    yaws = np.unwrap(samples[:, 3])
+    heading = math.atan2(np.mean(np.sin(yaws)), np.mean(np.cos(yaws)))
+    hx, hy = math.cos(heading), math.sin(heading)
+    along = direction * ((x - x[0]) * hx + (y - y[0]) * hy)
+
+    before = t <= t_decel
+    after = t >= t_decel
+    if before.sum() < 3 or after.sum() < 3:
+        return None
+    v0 = slope(t[before], along[before])
+    s0 = float(np.interp(t_decel, t, along))
+    a_t, a_s = t[after], along[after]
+    s_max = float(a_s.max())
+    dist = max(s_max - s0, 0.0)
+    # 止まった時刻: 最終的な位置から stop_tol 以内に入った最初の時刻
+    stop_idx = int(np.argmax(a_s >= s_max - stop_tol))
+    t_stop = float(a_t[stop_idx] - t_decel)
+    # 反応: 区間の速さが v0 の 8 割を切った最初の時刻 (指令が効き始めるまでの遅れの目安)
+    response = float('nan')
+    for i in range(1, len(a_t)):
+        dt = a_t[i] - a_t[i - 1]
+        if dt > 0 and (a_s[i] - a_s[i - 1]) / dt < 0.8 * v0:
+            response = float(a_t[i - 1] - t_decel)
+            break
+    return {
+        'speed0': v0,
+        'stop_distance': dist,
+        'stop_time': t_stop,
+        'response_time': response,
+        'decel': v0 * v0 / (2.0 * dist) if dist > 1e-3 and v0 > 0 else float('nan'),
+        'decel_time': v0 / t_stop if t_stop > 1e-3 and v0 > 0 else float('nan'),
+    }
+
+
 # --------------------------------------------------------------------------
 # 全体のフィット
 # --------------------------------------------------------------------------
@@ -191,6 +242,32 @@ def fit_steering(rows):
     }
 
 
+def fit_decel(rows, min_speed=0.1):
+    """惰性 / ブレーキ x 前進 / 後退 の減速度 [m/s^2] (中央値) と, ブレーキが効いているか."""
+    out = {}
+    for kind in DECEL_KINDS:
+        out[kind] = {}
+        for name, sign in (('forward', 1), ('backward', -1)):
+            mine = [r for r in rows if r['kind'] == kind and r['throttle'] * sign > 0]
+            vals = [r['decel'] for r in mine
+                    if r['speed0'] >= min_speed and not math.isnan(r['decel'])]
+            out[kind][f'{name}_mps2'] = float(np.median(vals)) if vals else None
+            resp = [r['response_time'] for r in mine if not math.isnan(r['response_time'])]
+            out[kind][f'{name}_response_s'] = float(np.median(resp)) if resp else None
+        if all(v is None for v in out[kind].values()):
+            out[kind] = None
+    ratio = None
+    if out['coast'] and out['brake']:
+        pairs = [(out['brake'][f'{n}_mps2'], out['coast'][f'{n}_mps2'])
+                 for n in ('forward', 'backward')]
+        pairs = [(b, c) for b, c in pairs if b is not None and c]
+        if pairs:
+            ratio = min(b / c for b, c in pairs)
+    out['brake_vs_coast'] = ratio
+    out['brake_effective'] = None if ratio is None else bool(ratio >= BRAKE_EFFECTIVE_RATIO)
+    return out
+
+
 # --------------------------------------------------------------------------
 # ファイル入出力
 # --------------------------------------------------------------------------
@@ -204,6 +281,9 @@ def load_run(out_dir):
         s['throttle'] = int(s['throttle'])
         s['t_start'] = float(s['t_start'])
         s['t_end'] = float(s['t_end'])
+        # 減速の計測を入れる前の segments.csv には無い列
+        s['t_decel'] = float(s['t_decel']) if s.get('t_decel') else None
+        s['brake'] = int(s['brake']) if s.get('brake') else 0
     return raw, segments
 
 
@@ -216,9 +296,20 @@ def analyze_run(out_dir, wheelbase, lidar_x, settle=1.0, min_samples=10):
     """記録済みの run を解析し, CSV と summary.yaml を out_dir に書き出す."""
     raw, segments = load_run(out_dir)
     data = to_xyyaw(raw)
-    throttle_rows, steering_rows = [], []
+    throttle_rows, steering_rows, decel_rows = [], [], []
 
     for s in segments:
+        if s['kind'] in DECEL_KINDS:
+            if s['t_decel'] is None:
+                continue
+            mask = (data[:, 0] >= s['t_decel'] - 0.5) & (data[:, 0] <= s['t_end'])
+            r = analyze_decel(data[mask], s['t_decel'], 1 if s['throttle'] > 0 else -1)
+            if r is None:
+                print(f"[WARN] segment {s['id']} ({s['kind']}): samples too few")
+                continue
+            r.update(kind=s['kind'], throttle=s['throttle'], brake=s['brake'], id=s['id'])
+            decel_rows.append(r)
+            continue
         mask = (data[:, 0] >= s['t_start'] + settle) & (data[:, 0] <= s['t_end'])
         samples = data[mask]
         if len(samples) < min_samples:
@@ -235,6 +326,7 @@ def analyze_run(out_dir, wheelbase, lidar_x, settle=1.0, min_samples=10):
 
     throttle_rows.sort(key=lambda r: r['throttle'])
     steering_rows.sort(key=lambda r: r['servo'])
+    decel_rows.sort(key=lambda r: (r['kind'], r['throttle']))
     _write_rows(os.path.join(out_dir, 'throttle_result.csv'), throttle_rows,
                 ['id', 'throttle', 'servo', 'speed', 'yaw_rate', 'lateral_drift',
                  'distance', 'duration'])
@@ -242,15 +334,20 @@ def analyze_run(out_dir, wheelbase, lidar_x, settle=1.0, min_samples=10):
                 ['id', 'servo', 'throttle', 'steer_deg', 'curvature', 'radius_rear',
                  'speed_lidar', 'yaw_rate', 'arc_deg', 'circle_radius_lidar',
                  'circle_rms', 'source', 'duration'])
+    if decel_rows:
+        _write_rows(os.path.join(out_dir, 'decel_result.csv'), decel_rows,
+                    ['id', 'kind', 'throttle', 'brake', 'speed0', 'stop_distance',
+                     'stop_time', 'response_time', 'decel', 'decel_time'])
 
     summary = {
         'wheelbase': wheelbase,
         'lidar_x_from_rear_axle': lidar_x,
         'throttle': fit_throttle(throttle_rows),
         'steering': fit_steering(steering_rows),
+        'deceleration': fit_decel(decel_rows) if decel_rows else None,
     }
     _write_yaml(os.path.join(out_dir, 'summary.yaml'), summary)
-    _print_report(throttle_rows, steering_rows, summary)
+    _print_report(throttle_rows, steering_rows, summary, decel_rows)
     return summary
 
 
@@ -275,6 +372,8 @@ def _write_yaml(path, data, indent=0):
                 emit(v, level + 1)
             elif v is None:
                 lines.append(f'{pad}{k}: null')
+            elif isinstance(v, bool):
+                lines.append(f'{pad}{k}: {"true" if v else "false"}')
             elif isinstance(v, float):
                 lines.append(f'{pad}{k}: {v:.5g}')
             else:
@@ -285,7 +384,7 @@ def _write_yaml(path, data, indent=0):
         f.write('\n'.join(lines) + '\n')
 
 
-def _print_report(throttle_rows, steering_rows, summary):
+def _print_report(throttle_rows, steering_rows, summary, decel_rows=()):
     if throttle_rows:
         print('\n=== スロットル -> 速度 ===')
         print(f"{'throttle':>8} {'speed[m/s]':>11} {'yaw_rate':>9} {'drift[m]':>9}")
@@ -308,3 +407,29 @@ def _print_report(throttle_rows, steering_rows, summary):
                   f"(servo - {fit['servo_center_deg']:.1f})   rms {fit['linear_rms_deg']:.2f} deg")
             print(f"  sine  : sin(steer) = {fit['sine_ratio_K']:.3f} * "
                   f"sin(servo - {fit['servo_center_deg']:.1f})")
+    if decel_rows:
+        print('\n=== 減速 (惰性 = スロットル 0 / ブレーキ) ===')
+        print(f"{'kind':>6} {'throttle':>8} {'v0[m/s]':>8} {'stop[m]':>8} {'time[s]':>8} "
+              f"{'resp[s]':>8} {'decel[m/s2]':>12}")
+        for r in decel_rows:
+            print(f"{r['kind']:>6} {r['throttle']:>8d} {r['speed0']:>8.3f} "
+                  f"{r['stop_distance']:>8.3f} {r['stop_time']:>8.2f} "
+                  f"{r['response_time']:>8.2f} {r['decel']:>12.2f}")
+        d = summary['deceleration']
+        for kind in DECEL_KINDS:
+            if d[kind]:
+                print(f"  {kind:5s}: 前進 {_fmt(d[kind]['forward_mps2'])} / "
+                      f"後退 {_fmt(d[kind]['backward_mps2'])} m/s^2")
+        if d['brake_effective'] is None:
+            if not d['brake']:
+                print('  ブレーキは計測していない')
+        elif d['brake_effective']:
+            print(f"  ブレーキは効いている (惰性の {d['brake_vs_coast']:.1f} 倍)")
+        else:
+            print(f"  [WARN] ブレーキが効いていない (惰性の {d['brake_vs_coast']:.1f} 倍). "
+                  'firmware/operator/operator.ino の BRAKE_WITH_BRK_PIN を反対 (true <-> false) に'
+                  'して書き込み直し, もう一度計測する')
+
+
+def _fmt(v, digits=2):
+    return '-' if v is None else f'{v:.{digits}f}'

@@ -1,8 +1,9 @@
-"""実機を自動で走らせて、スロットル(PWM)と速度、サーボ角と舵角の対応を計測する.
+"""実機を自動で走らせて、スロットル(PWM)と速度、サーボ角と舵角の対応、止まるときの減速度を計測する.
 
 前提
   * Arduino に firmware/operator/operator.ino が書き込まれている
-    (シリアル "<サーボ角> <スロットル>\\n", サーボ 40-130 / スロットル -100..100)
+    (シリアル "<サーボ角> <スロットル>\\n", サーボ 40-130 / スロットル -100..100.
+     ブレーキの計測は "<サーボ角> B<強さ>" が使えるファームウェアだけ)
   * Point-LIO (mapping_unilidar_l2.launch.py) が起動していて、
     /aft_mapped_to_init (nav_msgs/Odometry) が出ている
   * 周囲に半径 3 m ほどの空きがある
@@ -118,7 +119,7 @@ class Calibrator:
         self.ard.stop()
         seg = {'id': len(self.segments), 'kind': kind, 'servo': servo,
                'throttle': throttle, 't_start': f'{t0:.4f}', 't_end': f'{t1:.4f}',
-               'end_reason': reason}
+               'end_reason': reason, 't_decel': '', 'brake': 0}
         self.segments.append(seg)
         print(f'  #{seg["id"]:02d} {kind:8s} servo={servo:3d} throttle={throttle:4d} '
               f'{t1 - t0:5.1f}s dist={dist:4.2f}m yaw={math.degrees(turned):6.1f}deg '
@@ -126,9 +127,74 @@ class Calibrator:
         self.hold(self.a.center, 0, self.a.rest)   # 完全に止まるまで待つ
         return seg
 
+    def recent_motion(self, window):
+        """最近 window [s] の移動距離 [m] (止まったかの判定)."""
+        with self.node.lock:
+            s = self.node.samples
+            last = s[-1]
+            i = len(s) - 1
+            while i > 0 and last[0] - s[i - 1][0] <= window:
+                i -= 1
+            first = s[i]
+        if last[0] - first[0] < window * 0.5:
+            return None                     # まだ点が足りない
+        return math.hypot(last[1] - first[1], last[2] - first[2])
+
+    def run_decel(self, kind, throttle):
+        """まっすぐ加速してから, 惰性 (kind=coast) かブレーキ (brake) で止まるまでを 1 区間にする."""
+        brake = self.a.brake_strength if kind == 'brake' else 0
+        if self.a.pause:
+            input(f'  [Enter] で開始: {kind} throttle={throttle} ')
+        c = self.a.center
+        self.ard.send(c, 0)
+        time.sleep(self.a.steer_wait)
+        start = self.wait_odom()
+        t0 = time.time()
+        # 加速: 止まる距離を残して打ち切る
+        reason = 'time'
+        while time.time() - t0 < self.a.decel_run_time:
+            self.ard.send(c, throttle)
+            self._check_odom_alive()
+            s = self.node.latest()
+            if math.hypot(s[1] - start[1], s[2] - start[2]) >= self.a.max_distance * 0.6:
+                reason = 'distance'
+                break
+            time.sleep(1.0 / self.a.rate)
+        t_decel = time.time()
+        moved = math.hypot(s[1] - start[1], s[2] - start[2])
+        # 減速: 止まるまで同じ指令 (惰性ならスロットル 0, ブレーキなら B<強さ>) を出し続ける
+        while True:
+            self.ard.send(c, 0, brake=brake)
+            self._check_odom_alive()
+            now = time.time()
+            if now - t_decel >= self.a.decel_timeout:
+                reason += '/timeout'
+                break
+            m = self.recent_motion(0.4)
+            if now - t_decel >= 0.4 and m is not None and m < 0.015:
+                break
+            time.sleep(1.0 / self.a.rate)
+        # 止まってからも少し記録を続ける (止まった位置を確かめるため)
+        end = time.time() + 0.3
+        while time.time() < end:
+            self.ard.send(c, 0, brake=brake)
+            time.sleep(1.0 / self.a.rate)
+        t1 = time.time()
+        self.ard.stop()
+        s = self.node.latest()
+        stop_dist = math.hypot(s[1] - start[1], s[2] - start[2]) - moved
+        seg = {'id': len(self.segments), 'kind': kind, 'servo': c, 'throttle': throttle,
+               't_start': f'{t0:.4f}', 't_end': f'{t1:.4f}', 'end_reason': reason,
+               't_decel': f'{t_decel:.4f}', 'brake': brake}
+        self.segments.append(seg)
+        print(f'  #{seg["id"]:02d} {kind:8s} throttle={throttle:4d} 加速 {t_decel - t0:4.1f}s '
+              f'{moved:4.2f}m -> 止まるまで {t1 - 0.3 - t_decel:4.2f}s 約{stop_dist:4.2f}m ({reason})')
+        self.hold(c, 0, self.a.rest)
+        return seg
+
     # ---------------- 計測手順 ----------------
     def throttle_sweep(self):
-        print('\n[1/2] スロットル -> 速度 (ステアリング中央で直進)')
+        print(f'\n[{self.stage("throttle")}/{self.stages}] スロットル -> 速度 (ステアリング中央で直進)')
         for thr in self.a.throttles:
             self.run_segment('throttle', self.a.center, thr, self.a.run_time)
             if self.a.reverse:
@@ -136,10 +202,36 @@ class Calibrator:
                 self.run_segment('throttle', self.a.center, -thr, self.a.run_time)
 
     def steering_sweep(self):
-        print('\n[2/2] サーボ角 -> 舵角 (一定スロットルで旋回)')
+        print(f'\n[{self.stage("steering")}/{self.stages}] サーボ角 -> 舵角 (一定スロットルで旋回)')
         for servo in self.a.servos:
             self.run_segment('steering', servo, self.a.steer_throttle,
                              self.a.steer_timeout, max_yaw_deg=self.a.turn_angle)
+
+    def decel_sweep(self):
+        print(f'\n[{self.stage("decel")}/{self.stages}] 減速 (加速してから惰性 / ブレーキで止まる)')
+        kinds = ['coast']
+        if self.ard.can_brake:
+            kinds.append('brake')
+        else:
+            print('  [WARN] Arduino のファームウェアがブレーキに対応していないので, 惰性だけ計測する '
+                  '(firmware/operator を書き込み直す)')
+        for thr in self.a.decel_throttles:
+            for kind in kinds:
+                self.run_decel(kind, thr)
+                if self.a.reverse:
+                    self.run_decel(kind, -thr)    # 後退で戻る (後退の減速も計測する)
+
+    @property
+    def stages(self):
+        return len(self._stage_names())
+
+    def stage(self, name):
+        return self._stage_names().index(name) + 1
+
+    def _stage_names(self):
+        return [n for n, skip in (('throttle', self.a.skip_throttle),
+                                  ('steering', self.a.skip_steering),
+                                  ('decel', self.a.skip_decel)) if not skip]
 
     def save(self):
         with open(os.path.join(self.out_dir, 'segments.csv'), 'w', newline='') as f:
@@ -170,7 +262,8 @@ def parse_args(argv):
     g.add_argument('--lidar-x', type=float, default=0.0,
                    help='後輪軸から LiDAR までの前方向の水平距離 [m]')
     g = p.add_argument_group('接続')
-    g.add_argument('--port', default='/dev/ttyACM0')
+    g.add_argument('--port', default='/dev/arduino',
+                   help='Arduino のシリアル (setup-raspi.sh が付ける固定名)')
     g.add_argument('--baud', type=int, default=115200)
     g.add_argument('--odom-topic', default='/aft_mapped_to_init')
     g.add_argument('--out-dir', default=os.path.expanduser('~/drive_calib'))
@@ -189,6 +282,16 @@ def parse_args(argv):
                    help='この角度だけ旋回したら区間終了 [deg]')
     g.add_argument('--steer-timeout', type=float, default=15.0, help='旋回区間の最大時間 [s]')
     g.add_argument('--skip-steering', action='store_true')
+    g = p.add_argument_group('減速計測')
+    g.add_argument('--decel-throttles', type=int_list, default=int_list('25,40'),
+                   help='加速するスロットル値 (それぞれ惰性とブレーキで止める)')
+    g.add_argument('--decel-run-time', type=float, default=2.0,
+                   help='止める前に加速する時間 [s] (--max-distance の 6 割で打ち切る)')
+    g.add_argument('--decel-timeout', type=float, default=4.0,
+                   help='止める指令からこの時間で止まらなければ打ち切る [s]')
+    g.add_argument('--brake-strength', type=int, default=100,
+                   help='ブレーキの強さ (1-100. ファームウェアの B<強さ>)')
+    g.add_argument('--skip-decel', action='store_true')
     g = p.add_argument_group('共通')
     g.add_argument('--center', type=int, default=85, help='サーボの中央 [deg]')
     g.add_argument('--settle', type=float, default=1.0,
@@ -207,7 +310,9 @@ def parse_args(argv):
     for v in args.servos:
         if not SERVO_MIN <= v <= SERVO_MAX:
             p.error(f'--servos は {SERVO_MIN}-{SERVO_MAX} の範囲: {v}')
-    for v in args.throttles + [args.steer_throttle]:
+    if not 1 <= args.brake_strength <= 100:
+        p.error(f'--brake-strength は 1-100: {args.brake_strength}')
+    for v in args.throttles + args.decel_throttles + [args.steer_throttle]:
         if not 0 < v <= THROTTLE_LIMIT:
             p.error(f'スロットルは 1-{THROTTLE_LIMIT}: {v}')
     return args
@@ -247,6 +352,8 @@ def main(argv=None):
             cal.throttle_sweep()
         if not args.skip_steering:
             cal.steering_sweep()
+        if not args.skip_decel:
+            cal.decel_sweep()
         completed = True
     except KeyboardInterrupt:
         print('\n中断しました')

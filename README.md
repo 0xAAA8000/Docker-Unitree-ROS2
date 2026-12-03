@@ -457,10 +457,11 @@ ros2 run robot_operation drive_forward --speed 0.3 --duration 5 --bag ~/bags/for
 
 ## 走行キャリブレーション (`robot_operation calibrate_drive`)
 
-実機を自動で走らせて、次の2つの対応を Point-LIO のオドメトリから計測します。
+実機を自動で走らせて、次の3つを Point-LIO のオドメトリから計測します。
 
 * スロットル (operator.ino の -100..100) と速度 [m/s]
 * サーボ角 [deg] と前輪の舵角 [deg]
+* 止まるときの減速度 [m/s²] (惰性 = スロットル 0 と、ブレーキ)。ブレーキが効いているかの確認も兼ねる
 
 ふだんはスマホのモード選択で「キャリブレーション」を選んで計測します ([上記](#スマホでモードを選んで起動する-robot_launcher))。
 ホイールベースと後輪軸から LiDAR までの距離の初期値は、ロボットの設定から計算した値が画面に入ります。
@@ -474,13 +475,22 @@ ros2 launch robot_bringup robot.launch.py nav:=false operation:=false map:=false
 ros2 run robot_operation calibrate_drive --wheelbase <ホイールベース[m]> --lidar-x <後輪軸からLiDARまでの前方向距離[m]>
 ```
 
-* 手順は2段階です。まずステアリングを中央にして各スロットルで直進し、同じだけ後退して戻ります。次に各サーボ角で、一定のスロットルのまま1周（または時間切れ）するまで旋回します。
+* 手順は3段階です。まずステアリングを中央にして各スロットルで直進し、同じだけ後退して戻ります。次に各サーボ角で、一定のスロットルのまま1周（または時間切れ）するまで旋回します。
+  最後に `--decel-throttles` (既定 25, 40) の各スロットルでまっすぐ加速し (2 秒か `--max-distance` の 6 割まで)、
+  惰性 (スロットル 0) とブレーキ (`B<--brake-strength>`) のそれぞれで止まるまでを、前進と後退で計測します。
+* 減速度は、止める指令の直前の速さ v0 と、そこから止まるまでの距離 d から `a = v0² / (2d)` で求めます
+  (指令が効き始めるまでの遅れも d に入るので、実際に止まるのに必要な距離に近い控えめな値になります)。
+  結果は `decel_result.csv` と `summary.yaml` の `deceleration` に入り、スマホの計測結果の一覧にも出ます。
+* ブレーキの減速度が惰性の 1.3 倍に届かなければ「ブレーキが効いていない」と表示します。そのときは
+  `firmware/operator/operator.ino` の `BRAKE_WITH_BRK_PIN` を反対 (`true` ⇔ `false`) にして書き込み直し、
+  もう一度計測してください (`--skip-throttle --skip-steering` で減速だけを計測できます)。
+  ブレーキに対応していないファームウェアでは惰性だけを計測します。
 * LiDAR は前に 30 度傾いていても、X 軸が前を向いていれば問題ありません。機体 X 軸を水平面に投影した向きをヨー角として使います。
 * 舵角は自転車モデル `tan(δ) = L / R` で求めます。旋回半径 R は、LiDAR の位置から後輪軸中心の値に換算します (`--lidar-x`)。
-* 結果は `~/drive_calib/<日時>/` に保存されます (`robot_config` には含めず、起動時に `calibration_file:=` で渡します)。生データ `raw.csv`, `segments.csv`、区間ごとの結果 `throttle_result.csv`, `steering_result.csv`、フィット結果 `summary.yaml` の5つです。
+* 結果は `~/drive_calib/<日時>/` に保存されます (`robot_config` には含めず、起動時に `calibration_file:=` で渡します)。生データ `raw.csv`, `segments.csv`、区間ごとの結果 `throttle_result.csv`, `steering_result.csv`, `decel_result.csv`、フィット結果 `summary.yaml` です。
 * `--analyze <ディレクトリ>` を付けると走行せず、記録済みのデータを別の `--wheelbase` / `--lidar-x` で解析し直せます。
 * Ctrl-C、またはオドメトリが 0.5 秒途絶えた場合は、スロットル 0・サーボ中央を送って止めます。ただし Arduino 側にはタイムアウトがないので、USB が抜けたときに備えてすぐ止められる状態で使ってください。
-* 主なオプション: `--throttles 15,20,30`, `--servos 40,55,70,85,100,115,130`, `--steer-throttle 25`, `--max-distance 3.0`, `--pause` (区間ごとに Enter 待ち)。一覧は `--help` で確認できます。
+* 主なオプション: `--throttles 15,20,30`, `--servos 40,55,70,85,100,115,130`, `--steer-throttle 25`, `--decel-throttles 25,40`, `--brake-strength 100`, `--max-distance 3.0`, `--skip-throttle` / `--skip-steering` / `--skip-decel`, `--pause` (区間ごとに Enter 待ち)。Arduino は `--port` (既定 `/dev/arduino`)。一覧は `--help` で確認できます。
 
 ## Point-LIO だけを動かす
 

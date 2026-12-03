@@ -57,6 +57,9 @@ def read_run(calib_dir, name):
         'sine_ratio_K': _get(s, 'steering', 'sine_ratio_K'),
         'left_max': _get(s, 'steering', 'left_max_deg'),
         'right_max': _get(s, 'steering', 'right_max_deg'),
+        'coast_decel': _get(s, 'deceleration', 'coast', 'forward_mps2'),
+        'brake_decel': _get(s, 'deceleration', 'brake', 'forward_mps2'),
+        'brake_effective': _get(s, 'deceleration', 'brake_effective'),
     }
     return run
 
